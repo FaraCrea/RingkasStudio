@@ -1,0 +1,46 @@
+# Foto Compres
+
+Desktop image compressor (Windows, Python + PySide6). Kompres banyak foto sekaligus,
+kualitas tetap terjaga, ukuran bisa dikontrol lewat slider atau target KB.
+
+## Cara Jalankan
+
+Double-click `run.bat`, atau dari terminal:
+
+```bash
+python src/gui.py
+```
+
+Dependensi (`Pillow`, `PySide6`) sudah diinstall di environment ini. Kalau pindah
+komputer: `pip install -r requirements.txt`.
+
+## Fitur
+
+- **Batch**: drag & drop banyak file/folder sekaligus, atau tombol "Tambah File..." (multi-select).
+- **Mode Slider Kualitas** (1-100) atau **Target Ukuran File (KB)** — sistem otomatis
+  cari kualitas terbaik lewat binary search supaya hasil sedekat mungkin ke target
+  tanpa kualitas jatuh sia-sia. Kedua mode saling grey-out otomatis.
+- **Format output**: JPEG (progressive + optimize, encoder Pillow terbaik tanpa
+  binary eksternal), WebP (method=6, kompresi terbaik), PNG (palette quantization
+  sebagai lever "quality" karena PNG lossless, transparansi tetap terjaga).
+- **Resize opsional**: batasi sisi terpanjang (px), skala persen, atau preset
+  medsos siap pakai (Instagram feed 1:1/4:5/landscape, Story/Reels, Facebook
+  feed/cover/story, Facebook Marketplace) — preset pakai cover-crop supaya pas
+  persis tanpa gambar gepeng.
+- **Preview & estimasi real-time**: thumbnail + estimasi ukuran hasil kompres
+  untuk file yang sedang dipilih, update otomatis tiap slider/setting diubah.
+  Ini SELALU per-file, bukan akumulasi total semua file di batch.
+- **Rekomendasi kualitas** dihitung dari encode nyata (quality 82), bukan tebakan.
+- **Hapus metadata EXIF** (default aktif) untuk hemat ukuran ekstra.
+- Tabel hasil (read-only): ukuran asli vs baru, persentase hemat (ditandai
+  merah kalau hasil malah lebih besar dari asli), quality/colors yang dipakai per file.
+
+## Struktur
+
+- `src/compressor.py` — logika kompresi murni (tidak bergantung GUI), bisa dipakai ulang dari CLI/script lain.
+- `src/gui.py` — aplikasi PySide6.
+- `src/style.py` — semua warna & QSS tampilan.
+
+Detail arsitektur, keputusan desain, dan beberapa Qt gotcha yang sudah
+ditemukan & difix ada di [`CLAUDE.md`](CLAUDE.md) — baca itu dulu kalau mau
+lanjut kembangkan.

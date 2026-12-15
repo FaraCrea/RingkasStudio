@@ -1,0 +1,251 @@
+"""Small widgets/helpers shared by every page of the app (kept out of gui.py
+so the new feature pages can import them without a circular import)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from typing import Callable
+
+import pymupdf
+from PIL import Image
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPixmap, QTransform
+from PySide6.QtWidgets import QComboBox, QLabel, QLayout, QLayoutItem, QListWidget, QSizePolicy, QWidget
+
+
+class WrapLabel(QLabel):
+    """Word-wrapping QLabel that reliably reserves enough vertical space.
+
+    Plain QLabel's heightForWidth doesn't propagate through multiple nested
+    box layouts, a known Qt limitation — text gets silently clipped at one
+    window width but not another. This recomputes the real required height
+    from the label's actual current width on every resize/text change.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setWordWrap(True)
+
+    def setText(self, text):  # noqa: N802 - overriding Qt's camelCase API
+        super().setText(text)
+        self._sync_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_height()
+
+    def _sync_height(self):
+        width = self.width()
+        if width <= 0:
+            return
+        needed = self.heightForWidth(width)
+        if needed > 0:
+            self.setMinimumHeight(needed)
+
+
+def pdf_page_qpixmap(doc, page_index: int, max_side: int, rotation: int = 0) -> QPixmap:
+    """Renders one PDF page (already-open pymupdf doc) to a QPixmap fitting
+    max_side px on its longest edge. `rotation` is an extra clockwise turn
+    (0/90/180/270) applied on top, for showing pending Kelola Halaman edits."""
+    page = doc[page_index]
+    zoom = max_side / max(page.rect.width, page.rect.height)
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+    img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+    pm = QPixmap.fromImage(img)
+    if rotation:
+        pm = pm.transformed(QTransform().rotate(rotation), Qt.SmoothTransformation)
+    return pm
+
+
+def open_in_explorer(path: str) -> None:
+    """Open a folder in File Explorer, or reveal+select a file in it."""
+    if os.name != "nt":
+        return
+    if os.path.isdir(path):
+        os.startfile(path)  # noqa: S606 - user-chosen local folder, not untrusted input
+    elif os.path.isfile(path):
+        subprocess.run(["explorer", "/select,", os.path.normpath(path)])
+
+
+def human_size(n: float) -> str:
+    if n <= 0:
+        return "0 KB"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.2f} GB"
+
+
+class _ComboPopupOpener(QObject):
+    """Opens the owning combo box's popup on a left click into its read-only
+    line edit, so an editable-for-styling combo still behaves like a normal
+    click-anywhere dropdown."""
+
+    def __init__(self, combo: QComboBox):
+        super().__init__(combo)
+        self._combo = combo
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.MouseButtonPress and self._combo.isEnabled():
+            self._combo.showPopup()
+            return True
+        return False
+
+
+def make_combo_dim_reliably(combo: QComboBox) -> None:
+    """A closed (non-editable) QComboBox paints its current text through a
+    flaky code path that sometimes ignores a `:disabled` color rule. Making
+    it editable-but-readonly routes the text through a QLineEdit instead,
+    which dims reliably; _ComboPopupOpener restores click-anywhere-to-open."""
+    combo.setEditable(True)
+    combo.lineEdit().setReadOnly(True)
+    combo.lineEdit().setFocusPolicy(Qt.NoFocus)
+    opener = _ComboPopupOpener(combo)
+    combo.lineEdit().installEventFilter(opener)
+    combo._popup_opener = opener  # keep the filter alive for combo's lifetime
+
+
+def pil_to_qpixmap(img: Image.Image, box_size: int) -> QPixmap:
+    thumb = img.copy()
+    thumb.thumbnail((box_size, box_size), Image.LANCZOS)
+    if thumb.mode != "RGBA":
+        thumb = thumb.convert("RGBA")
+    data = thumb.tobytes("raw", "RGBA")
+    qimg = QImage(data, thumb.width, thumb.height, QImage.Format_RGBA8888)
+    return QPixmap.fromImage(qimg.copy())  # .copy() detaches from `data`'s buffer
+
+
+def pil_to_qpixmap_full(img: Image.Image) -> QPixmap:
+    """Full-resolution PIL -> QPixmap (no downscale)."""
+    rgba = img.convert("RGBA")
+    qimg = QImage(rgba.tobytes("raw", "RGBA"), rgba.width, rgba.height, QImage.Format_RGBA8888)
+    return QPixmap.fromImage(qimg.copy())
+
+
+class DropListWidget(QListWidget):
+    filesDropped = Signal(list)
+
+    def __init__(self, supported_exts: set[str], parent=None):
+        super().__init__(parent)
+        self.supported_exts = supported_exts
+        self.setAcceptDrops(True)
+        self.setSelectionMode(QListWidget.ExtendedSelection)
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent):
+        paths = []
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if os.path.isdir(p):
+                for root, _dirs, files in os.walk(p):
+                    for name in files:
+                        if os.path.splitext(name)[1].lower() in self.supported_exts:
+                            paths.append(os.path.join(root, name))
+            elif os.path.splitext(p)[1].lower() in self.supported_exts:
+                paths.append(p)
+        if paths:
+            self.filesDropped.emit(paths)
+
+
+class TaskThread(QThread):
+    """Runs `fn(*args, **kwargs)` off the GUI thread. If `with_progress`, the
+    callable receives a `progress_cb` kwarg wired to the `progress` signal
+    (0-100). `done(result, error)` fires exactly once; error is a string or
+    None."""
+
+    progress = Signal(float)
+    done = Signal(object, object)
+
+    def __init__(self, fn: Callable, *args, with_progress: bool = False, **kwargs):
+        super().__init__()
+        self._fn, self._args, self._kwargs, self._with_progress = fn, args, kwargs, with_progress
+
+    def run(self):
+        try:
+            kwargs = dict(self._kwargs)
+            if self._with_progress:
+                kwargs["progress_cb"] = self.progress.emit
+            self.done.emit(self._fn(*self._args, **kwargs), None)
+        except Exception as e:  # noqa: BLE001 - surfaced to the user by the page
+            self.done.emit(None, str(e) or e.__class__.__name__)
+
+
+class FlowLayout(QLayout):
+    """Left-to-right layout that wraps to the next row when it runs out of
+    width — so a row of toolbar buttons never forces the window wider than
+    the space the page actually has."""
+
+    def __init__(self, parent=None, hspacing: int = 8, vspacing: int = 8):
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._h, self._v = hspacing, vspacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):  # noqa: N802
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):  # noqa: N802
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self._layout(QRect(0, 0, width, 0), dry=True)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._layout(rect, dry=False)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        size = QSize()
+        for it in self._items:
+            size = size.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _layout(self, rect: QRect, dry: bool) -> int:
+        m = self.contentsMargins()
+        area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, row_h = area.x(), area.y(), 0
+        for it in self._items:
+            hint = it.sizeHint()
+            if x + hint.width() > area.right() + 1 and row_h > 0:
+                x, y, row_h = area.x(), y + row_h + self._v, 0
+            if not dry:
+                it.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._h
+            row_h = max(row_h, hint.height())
+        return y + row_h - rect.y() + m.bottom()
+
+
+def flow_row(parent_layout, hspacing: int = 8, vspacing: int = 8) -> FlowLayout:
+    """Adds a wrapping row to `parent_layout` and returns its FlowLayout.
+    (The container widget is what the parent layout owns, so wrapping works
+    even when nested inside box layouts.)"""
+    holder = QWidget()
+    holder.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+    flow = FlowLayout(holder, hspacing, vspacing)
+    parent_layout.addWidget(holder)
+    return flow

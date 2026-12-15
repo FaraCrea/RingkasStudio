@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+test_input/
+test_output*/
+_preview_launch.py
+_isolate_standalone.py
+dist/
+build/
+*.spec
+
+# rahasia dan berkas besar
+tools/.github_token
+.github_token
+ffmpeg/
+dist_installer/
