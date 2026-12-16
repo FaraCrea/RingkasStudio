@@ -38,11 +38,34 @@ ACCENTS = {
 ACCENT, ACCENT_DIM, ACCENT_SOFT = ACCENTS["foto"]  # legacy names, default tint
 
 
+def _ui_icon(name: str) -> str:
+    """Absolute, forward-slash path to a small SVG in assets/ui — Qt's QSS
+    url() wants forward slashes even on Windows. Falls back to "" so a
+    missing asset only loses the glyph, never breaks the stylesheet."""
+    import os
+    try:
+        from app_paths import resource_path
+        path = resource_path("assets", "ui", name)
+    except Exception:  # pragma: no cover - only if app_paths is unavailable
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "ui", name)
+    return path.replace("\\", "/") if os.path.exists(path) else ""
+
+
+def _img(name: str) -> str:
+    path = _ui_icon(name)
+    return f'image: url("{path}");' if path else ""
+
+
+FONT_STACK = '"Segoe UI Variable Text", "Segoe UI", "Inter", "Noto Sans", sans-serif'
+DISPLAY_STACK = '"Segoe UI Variable Display", "Segoe UI", "Inter", sans-serif'
+
+
 def accent_qss(area: str) -> str:
     """Per-area overrides. Set as a stylesheet on the area's page widget —
     a widget's own stylesheet wins over the app-level one, so this re-tints
     just that page without touching the others."""
     a, dim, soft = ACCENTS[area]
+    CHECK_IMG = _img("check.png")
     return f"""
 QGroupBox::title {{ color: {a}; }}
 QWidget#pageHeader {{
@@ -63,13 +86,16 @@ QPushButton[role="primary"]:hover {{
 }}
 QPushButton[role="tool"]:hover {{ border-color: {a}; color: white; }}
 QPushButton[role="tool"]:checked {{ background-color: {soft}; border-color: {a}; }}
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{ border-color: {a}; }}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus,
+QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {a}; }}
+QComboBox:on {{ border-color: {a}; }}
+QMenu::item:selected {{ background-color: {dim}; }}
 QSlider::sub-page:horizontal {{ background: {a}; }}
 QSlider::handle:horizontal {{ background: {a}; }}
 QProgressBar::chunk {{ background-color: {a}; }}
 QRadioButton::indicator:hover, QCheckBox::indicator:hover {{ border-color: {a}; }}
 QRadioButton::indicator:checked {{ border: 2px solid {a}; background-color: {a}; }}
-QCheckBox::indicator:checked {{ border: 2px solid {a}; background-color: {a}; }}
+QCheckBox::indicator:checked {{ border: 2px solid {a}; background-color: {a}; {CHECK_IMG} }}
 QListWidget::item:selected {{ background-color: {dim}; }}
 QListWidget#pageGrid::item:selected {{ background-color: {soft}; border: 2px solid {a}; }}
 QTableWidget::item:selected {{ background-color: {dim}; }}
@@ -88,11 +114,17 @@ def nav_button_qss(area: str) -> str:
     )
 
 
+ARROW_DOWN = _img("chevron-down.png")
+ARROW_DOWN_DIM = _img("chevron-down-dim.png")
+ARROW_DOWN_SM = _img("chevron-down-sm.png")
+ARROW_UP = _img("chevron-up.png")
+CHECK_IMG = _img("check.png")
+
 STYLESHEET = f"""
 QMainWindow, QWidget {{
     background-color: {BG};
     color: {TEXT};
-    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-family: {FONT_STACK};
     font-size: 10pt;
 }}
 QToolTip {{
@@ -127,7 +159,7 @@ QLabel#pageIcon {{
     border-radius: 14px; font-size: 20pt; min-width: 52px; max-width: 52px;
     min-height: 52px; max-height: 52px; qproperty-alignment: AlignCenter;
 }}
-QLabel#pageTitle {{ font-family: "Segoe UI Variable Display", "Segoe UI"; font-size: 20pt; font-weight: 800; color: {TEXT}; }}
+QLabel#pageTitle {{ font-family: {DISPLAY_STACK}; font-size: 20pt; font-weight: 800; color: {TEXT}; }}
 QLabel#pageSubtitle {{ color: {MUTED}; font-size: 10pt; }}
 
 /* ---------- home ---------- */
@@ -136,7 +168,7 @@ QFrame#hero {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1d2747, stop:1 #2b1f48);
 }}
 QFrame#hero QLabel {{ background: transparent; }}
-QLabel#heroTitle {{ font-family: "Segoe UI Variable Display", "Segoe UI"; font-size: 24pt; font-weight: 800; }}
+QLabel#heroTitle {{ font-family: {DISPLAY_STACK}; font-size: 24pt; font-weight: 800; }}
 QLabel#heroSub {{ color: {TEXT_DIM}; font-size: 10.5pt; }}
 QFrame#homeCard {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #21252e, stop:1 #181b21);
@@ -190,6 +222,9 @@ QPushButton {{
 }}
 QPushButton:hover {{ background-color: #2e333e; border-color: #444b59; }}
 QPushButton:pressed {{ background-color: #20232b; }}
+QPushButton:focus {{ outline: none; }}
+/* menu buttons already carry their own ▾ in the label */
+QPushButton::menu-indicator {{ image: none; width: 0; }}
 QPushButton:disabled {{ color: {MUTED}; background-color: {DISABLED_BG}; }}
 
 QPushButton[role="tool"] {{
@@ -214,7 +249,7 @@ QPushButton[role="primary"]:disabled {{
 }}
 
 /* ---------- inputs ---------- */
-QComboBox, QSpinBox, QLineEdit {{
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{
     background-color: #15181e;
     border: 1px solid {BORDER};
     border-radius: 8px;
@@ -222,20 +257,62 @@ QComboBox, QSpinBox, QLineEdit {{
     min-height: 22px;
     selection-background-color: {ACCENT_DIM};
 }}
-QComboBox:hover, QSpinBox:hover, QLineEdit:hover {{ border-color: #4a5160; }}
-QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox {{ padding-right: 28px; }}
+QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover, QLineEdit:hover {{ border-color: #4a5160; }}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
+QComboBox::drop-down {{
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 26px; border: none; border-left: 1px solid {BORDER_SOFT};
+    border-top-right-radius: 8px; border-bottom-right-radius: 8px;
+}}
+QComboBox::down-arrow {{ {ARROW_DOWN} width: 12px; height: 12px; }}
+QComboBox::down-arrow:disabled {{ {ARROW_DOWN_DIM} }}
 QComboBox QAbstractItemView {{
     background-color: #1d2027;
     border: 1px solid {BORDER};
+    border-radius: 8px;
     selection-background-color: {ACCENT_DIM};
     outline: 0;
     padding: 4px;
 }}
-QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled {{
+QComboBox QAbstractItemView::item {{ min-height: 26px; padding: 2px 6px; border-radius: 5px; }}
+QSpinBox, QDoubleSpinBox {{ padding-right: 24px; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border; subcontrol-position: top right;
+    width: 22px; border: none; border-left: 1px solid {BORDER_SOFT};
+    border-top-right-radius: 8px; background: transparent;
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border; subcontrol-position: bottom right;
+    width: 22px; border: none; border-left: 1px solid {BORDER_SOFT};
+    border-bottom-right-radius: 8px; background: transparent;
+}}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{ background: #232833; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ {ARROW_UP} width: 10px; height: 10px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ {ARROW_DOWN_SM} width: 10px; height: 10px; }}
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {{
     background-color: {DISABLED_BG};
     border-color: {DISABLED_BORDER};
     color: {DISABLED_TEXT};
 }}
+QPlainTextEdit, QTextEdit {{
+    background-color: #15181e; border: 1px solid {BORDER}; border-radius: 10px;
+    padding: 6px; selection-background-color: {ACCENT_DIM};
+}}
+QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {ACCENT}; }}
+
+/* ---------- menus / dialogs ---------- */
+QMenu {{
+    background-color: #1d2027; border: 1px solid {BORDER}; border-radius: 10px; padding: 6px;
+}}
+QMenu::item {{ padding: 7px 22px 7px 12px; border-radius: 6px; background: transparent; }}
+QMenu::item:selected {{ background-color: {ACCENT_DIM}; color: white; }}
+QMenu::item:disabled {{ color: {DISABLED_TEXT}; }}
+QMenu::separator {{ height: 1px; background: {BORDER_SOFT}; margin: 5px 8px; }}
+QDialog {{ background-color: {BG}; }}
+QMessageBox QLabel {{ font-size: 10pt; }}
+QMessageBox QPushButton, QDialogButtonBox QPushButton {{ min-width: 84px; }}
 
 /* ---------- lists / tables ---------- */
 QListWidget, QTableWidget {{
@@ -304,6 +381,7 @@ QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{
     border: 2px solid {ACCENT};
     background-color: {ACCENT};
+    {CHECK_IMG}
 }}
 QCheckBox::indicator:disabled {{
     border-color: {DISABLED_BORDER};
@@ -386,6 +464,18 @@ QTabBar::tab {{
 }}
 QTabBar::tab:selected {{ background: {CARD}; color: white; font-weight: 700; border-color: {BORDER}; }}
 QTabBar::tab:hover:!selected {{ background: #232730; }}
+
+QFrame#actionBar {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #191c23, stop:1 #14161b);
+    border-top: 1px solid {BORDER_SOFT};
+}}
+QFrame#actionBar QLabel {{ background: transparent; }}
+QLabel#emptyState {{ color: {MUTED}; font-size: 10pt; }}
+QPushButton#footerBtn {{
+    text-align: left; padding: 9px 12px; border: 1px solid {BORDER_SOFT};
+    border-radius: 9px; background-color: #15181e; color: {TEXT_DIM};
+}}
+QPushButton#footerBtn:hover {{ background-color: #1c2028; color: {TEXT}; border-color: {BORDER}; }}
 
 #thumbFrame {{
     background-color: #0e1014;

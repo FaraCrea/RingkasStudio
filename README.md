@@ -1,7 +1,11 @@
-# Foto Compres
+# Ringkas Studio
 
-Desktop image compressor (Windows, Python + PySide6). Kompres banyak foto sekaligus,
-kualitas tetap terjaga, ukuran bisa dikontrol lewat slider atau target KB.
+Aplikasi desktop Windows (Python + PySide6) untuk kompres, edit, dan konversi
+foto, video, dan PDF. Semua diproses lokal, tanpa upload.
+
+Halaman: Kompres Foto, Kompres Video, Kompres PDF, Editor Foto, Alat Video,
+Editor PDF, Kelola Halaman, Gabung PDF, Pisah PDF, Gambar ke PDF, Password PDF,
+Konversi dan OCR.
 
 ## Cara Jalankan
 
@@ -14,7 +18,17 @@ python src/gui.py
 Dependensi (`Pillow`, `PySide6`) sudah diinstall di environment ini. Kalau pindah
 komputer: `pip install -r requirements.txt`.
 
-## Fitur
+## Kenyamanan pakai
+
+- Seret file (foto, video, PDF, atau folder) ke Beranda: langsung masuk ke
+  halaman Kompres yang tepat.
+- Daftar file kosong menampilkan area "seret ke sini" yang juga bisa diklik
+  untuk memilih file.
+- Halaman Kompres punya bar aksi tetap di bawah: ringkasan file, progres,
+  tombol Buka Folder Hasil, dan tombol kompres yang selalu terlihat.
+- Ukuran dan posisi jendela diingat saat aplikasi dibuka lagi.
+
+## Fitur (Kompres Foto)
 
 - **Batch**: drag & drop banyak file/folder sekaligus, atau tombol "Tambah File..." (multi-select).
 - **Mode Slider Kualitas** (1-100) atau **Target Ukuran File (KB)** — sistem otomatis
