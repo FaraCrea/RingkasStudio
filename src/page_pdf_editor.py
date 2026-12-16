@@ -16,8 +16,8 @@ import tempfile
 from typing import Optional
 
 import pymupdf
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -87,6 +87,39 @@ class PdfView(QGraphicsView):
         self.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.single_mode = True
         self._tool_active = False
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.scene() is not None and self.scene().items():
+            return
+        # Empty state: tell a first-time user what to do instead of showing a
+        # blank dark box. Painted only on repaint — no timer, no extra RAM.
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.viewport().rect().adjusted(40, 40, -40, -40)
+        if r.width() < 120 or r.height() < 120:
+            p.end()
+            return
+        p.setPen(QPen(QColor("#3a404d"), 1.6, Qt.DashLine))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, 14, 14)
+        f = QFont(self.font())
+        f.setPointSize(30)
+        p.setFont(f)
+        p.setPen(QColor("#e9ebf1"))
+        cy = r.center().y()
+        p.drawText(QRect(r.left(), cy - 70, r.width(), 50), Qt.AlignCenter, "\U0001F4C4")
+        f.setPointSize(13)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRect(r.left(), cy - 10, r.width(), 28), Qt.AlignCenter, "Seret file PDF ke sini")
+        f.setPointSize(10)
+        f.setBold(False)
+        p.setFont(f)
+        p.setPen(QColor("#8a92a2"))
+        p.drawText(QRect(r.left(), cy + 22, r.width(), 24), Qt.AlignCenter,
+                   "atau klik tombol Buka (Ctrl+O) untuk membaca dan mengedit")
+        p.end()
 
     def set_tool_active(self, active: bool):
         self._tool_active = active
@@ -205,6 +238,7 @@ class PdfEditorPage(QWidget):
         self.view_combo = QComboBox()
         self.view_combo.addItems(["📖  1 halaman (baca)", "📜  Lanjutan (scroll)"])
         self.view_combo.currentIndexChanged.connect(self._on_view_mode)
+        self.view_combo.setMinimumWidth(max(self.view_combo.fontMetrics().horizontalAdvance(t) for t in ("📖  1 halaman (baca)", "📜  Lanjutan (scroll)")) + 90)
         top.addWidget(self.view_combo)
 
         top.addWidget(self._btn("−", "Perkecil", lambda: self._zoom_by(-1)))
@@ -212,18 +246,25 @@ class PdfEditorPage(QWidget):
         self.zoom_combo.setEditable(False)
         self.zoom_combo.addItems(["Lebar halaman", "Muat halaman", "50%", "75%", "100%", "125%", "150%", "200%", "300%"])
         self.zoom_combo.currentTextChanged.connect(self._on_zoom_combo)
+        self.zoom_combo.setMinimumWidth(self.zoom_combo.fontMetrics().horizontalAdvance("Lebar halaman") + 56)
         top.addWidget(self.zoom_combo)
         top.addWidget(self._btn("+", "Perbesar", lambda: self._zoom_by(1)))
 
-        top.addWidget(self._btn("◀", "Halaman sebelumnya (PageUp)", lambda: self.goto(self.cur - 1)))
+        # Page navigation stays together as one group when the toolbar wraps.
+        nav_box = QWidget()
+        nav = QHBoxLayout(nav_box)
+        nav.setContentsMargins(0, 0, 0, 0)
+        nav.setSpacing(6)
+        nav.addWidget(self._btn("◀", "Halaman sebelumnya (PageUp)", lambda: self.goto(self.cur - 1)))
         self.page_spin = QSpinBox()
         self.page_spin.setMinimum(1)
         self.page_spin.setFixedWidth(70)
         self.page_spin.editingFinished.connect(lambda: self.goto(self.page_spin.value() - 1))
-        top.addWidget(self.page_spin)
+        nav.addWidget(self.page_spin)
         self.page_total = QLabel("/ 0")
-        top.addWidget(self.page_total)
-        top.addWidget(self._btn("▶", "Halaman berikutnya (PageDown)", lambda: self.goto(self.cur + 1)))
+        nav.addWidget(self.page_total)
+        nav.addWidget(self._btn("▶", "Halaman berikutnya (PageDown)", lambda: self.goto(self.cur + 1)))
+        top.addWidget(nav_box)
 
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("🔍 Cari teks...")
@@ -240,10 +281,16 @@ class PdfEditorPage(QWidget):
             b = self._btn(label, label.split("  ", 1)[1], lambda _=False, k=key: self._set_tool(k), checkable=True)
             self.tool_buttons[key] = b
             tools.addWidget(b)
-        tools.addWidget(QLabel("Warna:"))
+        # "Warna:" and its picker travel together when the toolbar wraps.
+        color_box = QWidget()
+        color_lay = QHBoxLayout(color_box)
+        color_lay.setContentsMargins(4, 0, 0, 0)
+        color_lay.setSpacing(6)
+        color_lay.addWidget(QLabel("Warna:"))
         self.color_combo = QComboBox()
         self.color_combo.addItems(list(COLORS))
-        tools.addWidget(self.color_combo)
+        color_lay.addWidget(self.color_combo)
+        tools.addWidget(color_box)
         self.btn_apply_redact = self._btn("Terapkan Redaksi", "Hapus permanen area yang ditandai", self.apply_redactions)
         self.btn_apply_redact.setProperty("danger", True)
         tools.addWidget(self.btn_apply_redact)

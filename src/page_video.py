@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 import video_tools as vt
 from dialogs import FormDialog
-from ui_common import DropListWidget, TaskThread, WrapLabel, flow_row, human_size, open_in_explorer
+from ui_common import DropListWidget, TaskThread, WrapLabel, flow_row, human_size, open_in_explorer, video_preview_stack
 from video_compressor import SUPPORTED_INPUT_EXTS, FfmpegNotFoundError, probe_video
 
 VIDEO_FILTER = "Video (*.mp4 *.mov *.avi *.mkv *.webm *.m4v)"
@@ -95,7 +95,9 @@ class VideoToolsPage(QWidget):
         self.video = QVideoWidget()
         self.video.setMinimumSize(380, 260)
         self.player.setVideoOutput(self.video)
-        left.addWidget(self.video, 1)
+        left.addWidget(video_preview_stack(
+            self.video, self.player, "Belum ada video dibuka",
+            "Klik Buka Video atau seret file video ke sini."), 1)
 
         ctl = QHBoxLayout()
         self.play_btn = self._btn("▶", "Putar / jeda", self.toggle_play)
@@ -189,6 +191,8 @@ class VideoToolsPage(QWidget):
         w, g = self._grid()
         self.c_list = DropListWidget(SUPPORTED_INPUT_EXTS)
         self.c_list.filesDropped.connect(self._concat_add)
+        self.c_list.set_empty_state("Seret klip video ke sini", "atau klik untuk memilih klip",
+                                    lambda: self._concat_pick(), "\U0001F39E")
         self.c_list.setSelectionMode(QListWidget.ExtendedSelection)
         g.addWidget(self.c_list, 0, 0, 1, 3)
         g.addWidget(self._btn("Tambah...", "Tambah klip", self._concat_pick), 1, 0)

@@ -125,23 +125,61 @@ def pil_to_qpixmap_full(img: Image.Image) -> QPixmap:
 
 
 class DropListWidget(QListWidget):
+    """File list that accepts drag & drop (files or whole folders).
+
+    While empty it paints a friendly drop zone (icon + "Seret file ke sini")
+    so a first-time user knows what to do, and a click on that empty zone
+    opens the page's file picker (wired with set_empty_state). While files
+    are dragged over it, the border lights up so the drop target is obvious.
+    Painting only happens on repaint events — no timers, no extra RAM.
+    """
+
     filesDropped = Signal(list)
+    emptyClicked = Signal()
 
     def __init__(self, supported_exts: set[str], parent=None):
         super().__init__(parent)
         self.supported_exts = supported_exts
         self.setAcceptDrops(True)
         self.setSelectionMode(QListWidget.ExtendedSelection)
+        self._empty_title = "Seret dan lepas file di sini"
+        self._empty_sub = "atau klik area ini untuk memilih file"
+        self._empty_icon = "\U0001F4C2"
+        self._drag_active = False
+        self.setMinimumHeight(150)
+
+    def set_empty_state(self, title: str = "", subtitle: str = "", on_click: Callable | None = None,
+                        icon: str = "") -> None:
+        if title:
+            self._empty_title = title
+        if subtitle:
+            self._empty_sub = subtitle
+        if icon:
+            self._empty_icon = icon
+        if on_click is not None:
+            self.emptyClicked.connect(on_click)
+        self.viewport().update()
+
+    def _set_drag(self, active: bool) -> None:
+        if self._drag_active != active:
+            self._drag_active = active
+            self.viewport().update()
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
+            self._set_drag(True)
 
     def dragMoveEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
+    def dragLeaveEvent(self, event):
+        self._set_drag(False)
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent):
+        self._set_drag(False)
         paths = []
         for url in event.mimeData().urls():
             p = url.toLocalFile()
@@ -150,10 +188,89 @@ class DropListWidget(QListWidget):
                     for name in files:
                         if os.path.splitext(name)[1].lower() in self.supported_exts:
                             paths.append(os.path.join(root, name))
-            elif os.path.splitext(p)[1].lower() in self.supported_exts:
+            elif p and os.path.splitext(p)[1].lower() in self.supported_exts:
                 paths.append(p)
         if paths:
             self.filesDropped.emit(paths)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self.count() == 0 and event.button() == Qt.LeftButton:
+            self.emptyClicked.emit()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.count() and not self._drag_active:
+            return
+        from PySide6.QtGui import QColor, QFont, QPainter, QPen
+
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.viewport().rect().adjusted(8, 8, -8, -8)
+        accent = QColor("#7c9cff")
+        pen = QPen(accent if self._drag_active else QColor("#3a404d"), 1.6, Qt.DashLine)
+        p.setPen(pen)
+        if self._drag_active:
+            fill = QColor(accent)
+            fill.setAlpha(28)
+            p.setBrush(fill)
+        else:
+            p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, 10, 10)
+        if self.count() and self._drag_active:
+            p.end()
+            return
+        f = QFont(self.font())
+        h = r.height()
+        icon_px = 30 if h > 150 else 20
+        f.setPointSizeF(icon_px * 0.75)
+        p.setFont(f)
+        p.setPen(QColor("#e9ebf1"))
+        block = icon_px + 50
+        top = r.top() + max(0, (h - block) // 2)
+        p.drawText(QRect(r.left(), top, r.width(), icon_px + 6), Qt.AlignHCenter | Qt.AlignVCenter, self._empty_icon)
+        f2 = QFont(self.font())
+        f2.setBold(True)
+        p.setFont(f2)
+        title = "Lepaskan untuk menambahkan" if self._drag_active else self._empty_title
+        p.drawText(QRect(r.left() + 8, top + icon_px + 8, r.width() - 16, 22), Qt.AlignHCenter | Qt.AlignVCenter, title)
+        p.setFont(self.font())
+        p.setPen(QColor("#8a92a2"))
+        if not self._drag_active:
+            p.drawText(QRect(r.left() + 8, top + icon_px + 30, r.width() - 16, 20), Qt.AlignHCenter | Qt.AlignVCenter,
+                       self._empty_sub)
+        p.end()
+
+
+def video_preview_stack(video_widget: QWidget, player, title: str, subtitle: str) -> QWidget:
+    """Wraps a QVideoWidget so that, while the player has no source, a
+    friendly placeholder shows instead of a blank black box. Switches on the
+    player's sourceChanged signal only — no polling."""
+    from PySide6.QtWidgets import QStackedWidget, QVBoxLayout
+
+    stack = QStackedWidget()
+    holder = QWidget()
+    holder.setObjectName("thumbFrame")
+    v = QVBoxLayout(holder)
+    v.addStretch(1)
+    for text, css in (("\U0001F3AC", "font-size: 26pt;"), (title, "font-weight: 700; font-size: 11pt;"),
+                      (subtitle, "color: #8a92a2;")):
+        lab = QLabel(text)
+        lab.setAlignment(Qt.AlignCenter)
+        lab.setWordWrap(True)
+        lab.setStyleSheet(css)
+        v.addWidget(lab)
+    v.addStretch(1)
+    stack.addWidget(holder)
+    stack.addWidget(video_widget)
+    stack.setMinimumSize(video_widget.minimumSize())
+
+    def on_source(url):
+        stack.setCurrentIndex(0 if url.isEmpty() else 1)
+
+    player.sourceChanged.connect(on_source)
+    on_source(player.source())
+    return stack
 
 
 class TaskThread(QThread):
@@ -229,14 +346,26 @@ class FlowLayout(QLayout):
         m = self.contentsMargins()
         area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x, y, row_h = area.x(), area.y(), 0
+        row: list[tuple[QLayoutItem, int, QSize]] = []
+
+        def place_row():
+            # Vertically centre every item in its row, so a short label
+            # ("Warna:", "/ 12") lines up with the taller buttons beside it.
+            for item, ix, hint in row:
+                item.setGeometry(QRect(QPoint(ix, y + (row_h - hint.height()) // 2), hint))
+
         for it in self._items:
             hint = it.sizeHint()
             if x + hint.width() > area.right() + 1 and row_h > 0:
+                if not dry:
+                    place_row()
+                row = []
                 x, y, row_h = area.x(), y + row_h + self._v, 0
-            if not dry:
-                it.setGeometry(QRect(QPoint(x, y), hint))
+            row.append((it, x, hint))
             x += hint.width() + self._h
             row_h = max(row_h, hint.height())
+        if not dry:
+            place_row()
         return y + row_h - rect.y() + m.bottom()
 
 

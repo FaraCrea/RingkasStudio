@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 from PIL import Image
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QSize, QTimer, QUrl, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QSize, QTimer, QUrl, Qt, QThread, Signal
 from PySide6.QtGui import (
     QColor, QDragEnterEvent, QDropEvent, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTransform,
 )
@@ -111,6 +111,7 @@ SPEED_NORMAL_INDEX = next(i for i, (_label, mult) in enumerate(SPEED_PRESETS) if
 
 from update_ui import UpdateDialog, silent_startup_check  # noqa: E402
 from ui_common import (  # noqa: E402 - shared helpers live in ui_common.py
+    video_preview_stack,
     DropListWidget,
     TaskThread,
     WrapLabel,
@@ -254,6 +255,37 @@ class PageGrid(QListWidget):
             p.drawText(self.viewport().rect(), Qt.AlignCenter,
                        "📄\n\nSeret & lepas file PDF ke sini\natau klik 'Buka PDF'")
             p.end()
+
+
+class _DropPage(QWidget):
+    """Home page that accepts files dropped anywhere on it (or whole
+    folders); MainWindow routes them to the right Kompres page."""
+
+    filesDropped = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):  # noqa: N802
+        paths = []
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if os.path.isdir(p):
+                for root, _dirs, files in os.walk(p):
+                    paths.extend(os.path.join(root, n) for n in files)
+            elif p:
+                paths.append(p)
+        if paths:
+            self.filesDropped.emit(paths)
 
 
 class ClickableCard(QFrame):
@@ -452,6 +484,7 @@ class MainWindow(QMainWindow):
         for key, widget in pages:
             self._pages[key] = self.stack.addWidget(widget)
         self._goto("home")
+        self._restore_window_state()
 
     # -- shell pieces: sidebar / page wrapper / home --
     def _goto(self, key: str):
@@ -519,8 +552,9 @@ class MainWindow(QMainWindow):
         foot = WrapLabel("🔐 Semua diproses lokal di komputer ini — file tidak dikirim ke mana pun.")
         foot.setProperty("role", "muted")
         lay.addWidget(foot)
-        btn_up = QPushButton(f"⚙   Pengaturan dan Update  ·  v{APP_VERSION}")
-        btn_up.setObjectName("navBtn")
+        btn_up = QPushButton(f"⚙   Pengaturan  ·  v{APP_VERSION}")
+        btn_up.setObjectName("footerBtn")
+        btn_up.setToolTip("Pengaturan dan cek update aplikasi")
         btn_up.setCursor(Qt.PointingHandCursor)
         btn_up.clicked.connect(lambda: UpdateDialog(self).exec())
         lay.addWidget(btn_up)
@@ -561,8 +595,41 @@ class MainWindow(QMainWindow):
         lay.addWidget(body, 1)
         return page
 
+    def _route_home_drop(self, paths: list[str]) -> None:
+        """Files dropped on the home page go straight to the matching Kompres
+        page — photos, videos and PDFs can come in one drop."""
+        groups = {"foto": [], "video": [], "pdf": []}
+        for p in paths:
+            ext = os.path.splitext(p)[1].lower()
+            if ext in SUPPORTED_INPUT_EXTS:
+                groups["foto"].append(p)
+            elif ext in VIDEO_SUPPORTED_EXTS:
+                groups["video"].append(p)
+            elif ext in pdfc.SUPPORTED_INPUT_EXTS:
+                groups["pdf"].append(p)
+        if groups["foto"]:
+            self.add_files(groups["foto"])
+        if groups["video"]:
+            self.add_video_files(groups["video"])
+        if groups["pdf"]:
+            self.add_pdf_files(groups["pdf"])
+        filled = [k for k, v in groups.items() if v]
+        if not filled:
+            QMessageBox.information(
+                self, "Format belum didukung",
+                "Seret foto (JPG, PNG, WebP...), video (MP4, MOV...), atau PDF ke sini.")
+            return
+        target = max(filled, key=lambda k: len(groups[k]))
+        self._goto(target)
+        if len(filled) > 1:
+            names = {"foto": "foto", "video": "video", "pdf": "PDF"}
+            parts = ", ".join(f"{len(groups[k])} {names[k]}" for k in filled)
+            self.statusBar().showMessage(
+                f"Ditambahkan: {parts}. Sisanya menunggu di halaman Kompres masing-masing.", 8000)
+
     def _build_home_page(self) -> QWidget:
-        page = QWidget()
+        page = _DropPage()
+        page.filesDropped.connect(self._route_home_drop)
         page.setStyleSheet(accent_qss("home"))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -581,7 +648,8 @@ class MainWindow(QMainWindow):
         t = QLabel("Halo! Mau kompres apa hari ini?")
         t.setObjectName("heroTitle")
         s = WrapLabel("Foto, video, dan PDF — hemat ukuran tanpa kompromi kualitas. "
-                      "Semua diproses langsung di komputermu.")
+                      "Semua diproses langsung di komputermu.\n"
+                      "Tips: seret file ke jendela ini, langsung dibuka di alat yang tepat.")
         s.setObjectName("heroSub")
         hl.addWidget(t)
         hl.addWidget(s)
@@ -627,6 +695,85 @@ class MainWindow(QMainWindow):
         out.addWidget(scroll)
         return page
 
+    # ------------------------------------------------------- action bar ----
+    def _make_action_bar(self, list_widget, run_btn, progress_bar, noun: str, out_dir_fn) -> QFrame:
+        """Sticky bottom bar for the Kompres pages: file summary on the left,
+        progress in the middle, "Buka Folder Hasil" and the main run button on
+        the right. Keeps the main action always visible however long the
+        settings column gets (it used to sit below the fold)."""
+        bar = QFrame()
+        bar.setObjectName("actionBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(18, 10, 18, 10)
+        lay.setSpacing(12)
+        info = QLabel()
+        info.setProperty("role", "muted")
+        info.setMinimumWidth(180)
+        lay.addWidget(info)
+        progress_bar.setTextVisible(True)
+        progress_bar.setMinimumWidth(120)
+        lay.addWidget(progress_bar, 1)
+        open_btn = QPushButton("Buka Folder Hasil")
+        open_btn.setToolTip("Buka folder tempat file hasil disimpan")
+        open_btn.clicked.connect(lambda: self._open_dir(out_dir_fn()))
+        lay.addWidget(open_btn)
+        run_btn.setMinimumWidth(190)
+        lay.addWidget(run_btn)
+        bar.info, bar.list_widget, bar.noun = info, list_widget, noun
+
+        def refresh(*_args):
+            try:
+                n = list_widget.count()
+            except RuntimeError:  # widget already destroyed (app shutting down)
+                return
+            if not n:
+                info.setText(f"Belum ada {noun} dipilih")
+                return
+            total = 0
+            for i in range(n):
+                try:
+                    total += os.path.getsize(list_widget.item(i).text())
+                except OSError:
+                    pass
+            info.setText(f"{n} {noun} dipilih  ·  {human_size(total)}")
+
+        model = list_widget.model()
+        model.rowsInserted.connect(refresh)
+        model.rowsRemoved.connect(refresh)
+        model.modelReset.connect(refresh)
+        bar.refresh = refresh
+        refresh()
+        return bar
+
+    @staticmethod
+    def _with_action_bar(body: QWidget, bar: QFrame) -> QWidget:
+        holder = QWidget()
+        v = QVBoxLayout(holder)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(body, 1)
+        v.addWidget(bar)
+        return holder
+
+    def _action_done(self, bar: QFrame, ok: int, total: int, before: int, after: int) -> None:
+        """Leaves a clear result in the bar (the status bar message fades after
+        a few seconds) and scrolls the results table into view."""
+        if total and before:
+            saved = (1 - after / before) * 100
+            word = "hemat" if saved >= 0 else "lebih besar"
+            bar.info.setText(f"✓ Selesai {ok}/{total}  ·  {word} {abs(saved):.0f}%  "
+                             f"({human_size(before)} → {human_size(after)})")
+        else:
+            bar.info.setText(f"Selesai {ok}/{total}")
+        scroll = getattr(bar, "scroll", None)
+        table = getattr(bar, "table", None)
+        if scroll is not None and table is not None:
+            # Vertical only: ensureWidgetVisible would also scroll sideways on
+            # narrow windows and hide the table's first column.
+            top = table.mapTo(scroll.widget(), QPoint(0, 0)).y()
+            vbar = scroll.verticalScrollBar()
+            vbar.setValue(min(vbar.maximum(), max(0, top - 40)))
+
     def _build_photo_tab(self) -> QWidget:
         central = QWidget()
         root = QHBoxLayout(central)
@@ -646,6 +793,8 @@ class MainWindow(QMainWindow):
 
         self.list_widget = DropListWidget(SUPPORTED_INPUT_EXTS)
         self.list_widget.filesDropped.connect(self.add_files)
+        self.list_widget.set_empty_state("Seret foto atau folder ke sini", "atau klik di sini untuk memilih foto",
+                                         lambda: self.pick_files(), "\U0001F5BC")
         self.list_widget.itemSelectionChanged.connect(self._schedule_estimate)
         left.addWidget(self.list_widget, 1)
 
@@ -866,13 +1015,11 @@ class MainWindow(QMainWindow):
         self.strip_meta_checkbox.toggled.connect(self._schedule_estimate)
         right.addWidget(self.strip_meta_checkbox)
 
-        self.run_btn = QPushButton("Compress Semua")
+        self.run_btn = QPushButton("Kompres Semua Foto")
         self.run_btn.setProperty("role", "primary")
         self.run_btn.clicked.connect(self.run_compression)
-        right.addWidget(self.run_btn)
 
         self.progress_bar = QProgressBar()
-        right.addWidget(self.progress_bar)
 
         self.results_table = QTableWidget(0, 5)
         self.results_table.setHorizontalHeaderLabels(
@@ -896,7 +1043,10 @@ class MainWindow(QMainWindow):
         right_scroll.setWidget(right_container)
         root.addWidget(right_scroll, 4)
 
-        return central
+        self.photo_bar = self._make_action_bar(
+            self.list_widget, self.run_btn, self.progress_bar, "foto", lambda: self.output_dir)
+        self.photo_bar.scroll, self.photo_bar.table = right_scroll, self.results_table
+        return self._with_action_bar(central, self.photo_bar)
 
     def _update_mode_controls(self, *_args):
         is_quality = self.quality_radio.isChecked()
@@ -962,7 +1112,22 @@ class MainWindow(QMainWindow):
                     t.terminate()
                     t.wait(1000)
         self.pdf_editor._cleanup_tmp()
+        try:
+            from PySide6.QtCore import QSettings
+            QSettings("FaraCrea", "RingkasStudio").setValue("window/geometry", self.saveGeometry())
+        except Exception:  # noqa: BLE001 - remembering size is a nicety, never block closing
+            pass
         super().closeEvent(event)
+
+    def _restore_window_state(self) -> None:
+        """Opens at the size/position the user left it (a tiny registry value)."""
+        try:
+            from PySide6.QtCore import QSettings
+            geo = QSettings("FaraCrea", "RingkasStudio").value("window/geometry")
+            if geo:
+                self.restoreGeometry(geo)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _open_dir(self, path: str):
         os.makedirs(path, exist_ok=True)
@@ -1314,7 +1479,7 @@ class MainWindow(QMainWindow):
 
     def on_finished(self, results: list[CompressResult]):
         self.run_btn.setEnabled(True)
-        self.run_btn.setText("Compress Semua")
+        self.run_btn.setText("Kompres Semua Foto")
         ok = [r for r in results if not r.error]
         total_before = sum(r.original_bytes for r in ok)
         total_after = sum(r.output_bytes for r in ok)
@@ -1324,6 +1489,7 @@ class MainWindow(QMainWindow):
             f"Total hemat: {saved:.1f}% ({human_size(total_before)} -> {human_size(total_after)})",
             8000,
         )
+        self._action_done(self.photo_bar, len(ok), len(results), total_before, total_after)
 
 
     # ------------------------------------------------------------- video ----
@@ -1353,6 +1519,8 @@ class MainWindow(QMainWindow):
 
         self.video_list_widget = DropListWidget(VIDEO_SUPPORTED_EXTS)
         self.video_list_widget.filesDropped.connect(self.add_video_files)
+        self.video_list_widget.set_empty_state("Seret video ke sini", "atau klik di sini untuk memilih video",
+                                               lambda: self.pick_video_files(), "\U0001F3AC")
         self.video_list_widget.itemSelectionChanged.connect(self._schedule_video_info)
         left.addWidget(self.video_list_widget, 1)
 
@@ -1399,7 +1567,9 @@ class MainWindow(QMainWindow):
         self.video_widget = QVideoWidget()
         self.video_widget.setMinimumHeight(220)
         self.video_player.setVideoOutput(self.video_widget)
-        preview_layout.addWidget(self.video_widget)
+        preview_layout.addWidget(video_preview_stack(
+            self.video_widget, self.video_player, "Belum ada video",
+            "Tambahkan video di kiri, lalu pilih untuk melihat preview."))
 
         preview_controls = QHBoxLayout()
         preview_controls.setSpacing(8)
@@ -1625,13 +1795,11 @@ class MainWindow(QMainWindow):
         self.video_strip_meta_checkbox.setChecked(True)
         right.addWidget(self.video_strip_meta_checkbox)
 
-        self.video_run_btn = QPushButton("Compress Semua Video")
+        self.video_run_btn = QPushButton("Kompres Semua Video")
         self.video_run_btn.setProperty("role", "primary")
         self.video_run_btn.clicked.connect(self.run_video_compression)
-        right.addWidget(self.video_run_btn)
 
         self.video_progress_bar = QProgressBar()
-        right.addWidget(self.video_progress_bar)
 
         self.video_results_table = QTableWidget(0, 5)
         self.video_results_table.setHorizontalHeaderLabels(
@@ -1652,7 +1820,11 @@ class MainWindow(QMainWindow):
         right_scroll.setWidget(right_container)
         root.addWidget(right_scroll, 4)
 
-        return central
+        self.video_bar = self._make_action_bar(
+            self.video_list_widget, self.video_run_btn, self.video_progress_bar, "video",
+            lambda: self.video_output_dir)
+        self.video_bar.scroll, self.video_bar.table = right_scroll, self.video_results_table
+        return self._with_action_bar(central, self.video_bar)
 
     def _update_video_mode_controls(self, *_args):
         is_quality = self.video_quality_radio.isChecked()
@@ -1995,7 +2167,7 @@ class MainWindow(QMainWindow):
 
     def on_video_finished(self, results: list):
         self.video_run_btn.setEnabled(True)
-        self.video_run_btn.setText("Compress Semua Video")
+        self.video_run_btn.setText("Kompres Semua Video")
         self.video_progress_bar.setValue(100)
         ok = [r for r in results if not r.error]
         total_before = sum(r.original_bytes for r in ok)
@@ -2006,6 +2178,7 @@ class MainWindow(QMainWindow):
             f"Total hemat: {saved:.1f}% ({human_size(total_before)} -> {human_size(total_after)})",
             8000,
         )
+        self._action_done(self.video_bar, len(ok), len(results), total_before, total_after)
 
 
     # --------------------------------------------------------------- pdf ----
@@ -2028,6 +2201,8 @@ class MainWindow(QMainWindow):
 
         self.pdf_list_widget = DropListWidget(pdfc.SUPPORTED_INPUT_EXTS)
         self.pdf_list_widget.filesDropped.connect(self.add_pdf_files)
+        self.pdf_list_widget.set_empty_state("Seret file PDF ke sini", "atau klik di sini untuk memilih PDF",
+                                             lambda: self.pick_pdf_files(), "\U0001F4C4")
         self.pdf_list_widget.itemSelectionChanged.connect(self._schedule_pdf_estimate)
         left.addWidget(self.pdf_list_widget, 1)
 
@@ -2177,13 +2352,11 @@ class MainWindow(QMainWindow):
         self.pdf_strip_meta_checkbox.toggled.connect(self._schedule_pdf_estimate)
         right.addWidget(self.pdf_strip_meta_checkbox)
 
-        self.pdf_run_btn = QPushButton("Compress Semua PDF")
+        self.pdf_run_btn = QPushButton("Kompres Semua PDF")
         self.pdf_run_btn.setProperty("role", "primary")
         self.pdf_run_btn.clicked.connect(self.run_pdf_compression)
-        right.addWidget(self.pdf_run_btn)
 
         self.pdf_progress_bar = QProgressBar()
-        right.addWidget(self.pdf_progress_bar)
 
         self.pdf_results_table = QTableWidget(0, 5)
         self.pdf_results_table.setHorizontalHeaderLabels(
@@ -2204,7 +2377,10 @@ class MainWindow(QMainWindow):
         right_scroll.setWidget(right_container)
         root.addWidget(right_scroll, 4)
 
-        return central
+        self.pdf_bar = self._make_action_bar(
+            self.pdf_list_widget, self.pdf_run_btn, self.pdf_progress_bar, "PDF", lambda: self.pdf_output_dir)
+        self.pdf_bar.scroll, self.pdf_bar.table = right_scroll, self.pdf_results_table
+        return self._with_action_bar(central, self.pdf_bar)
 
     def _update_pdf_mode_controls(self, *_args):
         is_quality = self.pdf_quality_radio.isChecked()
@@ -2395,7 +2571,7 @@ class MainWindow(QMainWindow):
 
     def on_pdf_finished(self, results: list):
         self.pdf_run_btn.setEnabled(True)
-        self.pdf_run_btn.setText("Compress Semua PDF")
+        self.pdf_run_btn.setText("Kompres Semua PDF")
         ok = [r for r in results if not r.error]
         total_before = sum(r.original_bytes for r in ok)
         total_after = sum(r.output_bytes for r in ok)
@@ -2405,6 +2581,7 @@ class MainWindow(QMainWindow):
             f"Total hemat: {saved:.1f}% ({human_size(total_before)} -> {human_size(total_after)})",
             8000,
         )
+        self._action_done(self.pdf_bar, len(ok), len(results), total_before, total_after)
 
 
     # --------------------------------------------------------- pdf tools ----
@@ -2767,6 +2944,8 @@ class MainWindow(QMainWindow):
 
         self.merge_list_widget = DropListWidget({".pdf"})
         self.merge_list_widget.filesDropped.connect(self._merge_add_files)
+        self.merge_list_widget.set_empty_state("Seret PDF yang mau digabung", "atau klik di sini untuk memilih PDF",
+                                               lambda: self._merge_pick_files(), "\U0001F4DA")
         self.merge_list_widget.setSelectionMode(QListWidget.ExtendedSelection)
         root.addWidget(self.merge_list_widget, 1)
 
@@ -2931,6 +3110,8 @@ class MainWindow(QMainWindow):
         img2pdf_layout = QVBoxLayout(img2pdf_box)
         self.img2pdf_list_widget = DropListWidget(SUPPORTED_INPUT_EXTS)
         self.img2pdf_list_widget.filesDropped.connect(self._img2pdf_add_files)
+        self.img2pdf_list_widget.set_empty_state("Seret gambar ke sini", "atau klik di sini untuk memilih gambar",
+                                                 lambda: self._img2pdf_pick_files(), "\U0001F5BC")
         self.img2pdf_list_widget.setSelectionMode(QListWidget.ExtendedSelection)
         img2pdf_layout.addWidget(self.img2pdf_list_widget, 1)
         btn_row = QHBoxLayout()

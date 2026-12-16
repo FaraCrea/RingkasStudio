@@ -143,6 +143,8 @@ class ConvertPage(QWidget):
 
         self.list = DropListWidget(set())
         self.list.filesDropped.connect(self.add_files)
+        self.list.set_empty_state("Seret file ke sini", "atau klik di sini untuk memilih file",
+                                  lambda: self.pick_files(), "\U0001F504")
         root.addWidget(self.list, 1)
 
         btns = QHBoxLayout()
