@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from app_paths import APP_VERSION  # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--repo", default="FaraCrea/RingkasStudio_Releases")
+ap.add_argument("--repo", default="FaraCrea/RingkasStudio_Release")
 ap.add_argument("--token-file", default=os.path.join(ROOT, "tools", ".github_token"))
 ap.add_argument("--no-meta", action="store_true", help="skip latest.json (legacy v2.0.0 clients)")
 ap.add_argument("--notes", default="")

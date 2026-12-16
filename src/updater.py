@@ -21,7 +21,7 @@ from app_paths import APP_VERSION, user_data_dir
 
 ASSET_NAME = "RingkasStudio-Setup.exe"
 META_NAME = "latest.json"
-_DEFAULT_REPO = "FaraCrea/RingkasStudio_Releases"
+_DEFAULT_REPO = "FaraCrea/RingkasStudio_Release"
 def _settings_path() -> str:
     return os.path.join(user_data_dir(), "settings.json")
 
