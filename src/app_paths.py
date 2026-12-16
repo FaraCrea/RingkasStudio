@@ -11,6 +11,21 @@ APP_NAME = "Ringkas Studio"
 APP_VERSION = "2.0.1"
 
 
+def batch_output_name(base: str, suffix: str, ext: str, taken: set) -> str:
+    """Output file name for one item of a batch that never repeats a name
+    already used in the same batch (case-insensitive, like Windows): two
+    inputs called foto.jpg from different folders become foto_compressed.jpg
+    and foto_compressed_2.jpg instead of the second silently overwriting the
+    first."""
+    name = f"{base}{suffix}{ext}"
+    n = 2
+    while name.lower() in taken:
+        name = f"{base}{suffix}_{n}{ext}"
+        n += 1
+    taken.add(name.lower())
+    return name
+
+
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 

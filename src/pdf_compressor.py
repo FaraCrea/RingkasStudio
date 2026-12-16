@@ -29,6 +29,8 @@ from typing import Callable, Optional
 import pymupdf as fitz
 from PIL import Image
 
+from app_paths import batch_output_name
+
 SUPPORTED_INPUT_EXTS = {".pdf"}
 RECOMMENDED_QUALITY = 75
 
@@ -205,6 +207,7 @@ def compress_one(
     output_dir: str,
     opts: CompressOptions,
     overwrite_suffix: str = "_compressed",
+    taken: Optional[set] = None,
 ) -> CompressResult:
     try:
         original_bytes = os.path.getsize(input_path)
@@ -212,7 +215,8 @@ def compress_one(
             doc_bytes = f.read()
 
         base = os.path.splitext(os.path.basename(input_path))[0]
-        output_path = os.path.join(output_dir, f"{base}{overwrite_suffix}.pdf")
+        output_path = os.path.join(
+            output_dir, batch_output_name(base, overwrite_suffix, ".pdf", taken if taken is not None else set()))
         os.makedirs(output_dir, exist_ok=True)
 
         if opts.mode == "target_size":
@@ -253,8 +257,9 @@ def compress_batch(
 ) -> list[CompressResult]:
     results = []
     total = len(input_paths)
+    taken: set = set()
     for i, path in enumerate(input_paths, start=1):
-        result = compress_one(path, output_dir, opts)
+        result = compress_one(path, output_dir, opts, taken=taken)
         results.append(result)
         if progress_cb:
             progress_cb(i, total, result)

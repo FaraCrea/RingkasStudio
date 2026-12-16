@@ -33,6 +33,7 @@ import tempfile
 
 import app_paths
 import watermark
+from app_paths import batch_output_name
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -410,7 +411,11 @@ def _add_audio_args(cmd: list[str], info: VideoInfo, opts: VideoCompressOptions,
 def _audio_args(info: VideoInfo, opts: VideoCompressOptions) -> list[str]:
     if opts.mute or not info.has_audio:
         return ["-an"]
-    args = ["-c:a", "aac", "-b:a", f"{AUDIO_BITRATE_KBPS}k"]
+    # WebM only carries Opus/Vorbis audio: AAC there made every WebM export
+    # of a video with sound fail ("FFmpeg gagal (kode 234)").
+    profile = OUTPUT_PROFILES.get(opts.output_format, {})
+    codec = "libopus" if profile.get("ext") == ".webm" else "aac"
+    args = ["-c:a", codec, "-b:a", f"{AUDIO_BITRATE_KBPS}k"]
     af = _audio_speed_filter(opts.speed)
     if af:
         args += ["-af", af]
@@ -565,6 +570,7 @@ def compress_one(
     opts: VideoCompressOptions,
     progress_cb: Optional[Callable[[float], None]] = None,
     overwrite_suffix: str = "_compressed",
+    taken: Optional[set] = None,
 ) -> VideoCompressResult:
     try:
         original_bytes = os.path.getsize(input_path)
@@ -572,7 +578,7 @@ def compress_one(
         profile = OUTPUT_PROFILES[opts.output_format]
 
         base = os.path.splitext(os.path.basename(input_path))[0]
-        out_name = f"{base}{overwrite_suffix}{profile['ext']}"
+        out_name = batch_output_name(base, overwrite_suffix, profile["ext"], taken if taken is not None else set())
         output_path = os.path.join(output_dir, out_name)
         os.makedirs(output_dir, exist_ok=True)
 
@@ -608,12 +614,13 @@ def compress_batch(
 ) -> list[VideoCompressResult]:
     results = []
     total = len(input_paths)
+    taken: set = set()
     for i, path in enumerate(input_paths, start=1):
         def per_file_pct(pct: float, _i=i):
             if file_progress_cb:
                 file_progress_cb(_i, total, pct, None)
 
-        result = compress_one(path, output_dir, opts, progress_cb=per_file_pct)
+        result = compress_one(path, output_dir, opts, progress_cb=per_file_pct, taken=taken)
         results.append(result)
         if file_progress_cb:
             file_progress_cb(i, total, 100.0, result)

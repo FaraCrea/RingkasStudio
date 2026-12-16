@@ -23,8 +23,15 @@ import watermark as wm
 
 
 def _save(doc: pymupdf.Document, output_path: str) -> None:
+    """Serialises first, then writes via temp + replace, so output_path may
+    be the very file `doc` was opened from (pymupdf refuses a plain save
+    over its own source)."""
+    data = doc.tobytes(garbage=3, deflate=True)
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    doc.save(output_path, garbage=3, deflate=True)
+    tmp = output_path + ".ringkas-tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, output_path)
 
 
 def _hex_to_rgb01(color: str) -> tuple[float, float, float]:
