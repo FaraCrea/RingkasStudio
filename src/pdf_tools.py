@@ -13,6 +13,19 @@ import pymupdf as fitz
 from PIL import Image
 
 
+def _write_bytes(output_path: str, data: bytes) -> None:
+    """Writes a finished PDF only after every source handle is closed, via a
+    temp file + atomic replace. Saving straight over a file that is still
+    open (choosing the source file itself as the output in a save dialog)
+    used to fail with "save to original must be incremental" — and on
+    Windows with a locked-file error."""
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    tmp = output_path + ".ringkas-tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, output_path)
+
+
 def merge_pdfs(input_paths: list[str], output_path: str) -> None:
     """Concatenates PDFs in the given order into one file."""
     out = fitz.open()
@@ -70,10 +83,10 @@ def extract_pages(input_path: str, output_path: str, page_numbers: list[int]) ->
         try:
             for n in page_numbers:
                 out.insert_pdf(doc, from_page=n - 1, to_page=n - 1)
-            os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-            out.save(output_path)
+            data = out.tobytes(garbage=3, deflate=True)
         finally:
             out.close()
+    _write_bytes(output_path, data)
 
 
 def apply_page_plan(
@@ -96,10 +109,10 @@ def apply_page_plan(
                 if extra:
                     page = out[new_index]
                     page.set_rotation((page.rotation + extra) % 360)
-            os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-            out.save(output_path)
+            data = out.tobytes(garbage=3, deflate=True)
         finally:
             out.close()
+    _write_bytes(output_path, data)
 
 
 def images_to_pdf(image_paths: list[str], output_path: str) -> None:
@@ -154,14 +167,13 @@ def pdf_to_images(input_path: str, output_dir: str, fmt: str = "PNG", dpi: int =
 def set_password(input_path: str, output_path: str, user_password: str, owner_password: Optional[str] = None) -> None:
     with fitz.open(input_path) as doc:
         perm = fitz.PDF_PERM_ACCESSIBILITY | fitz.PDF_PERM_PRINT | fitz.PDF_PERM_COPY
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        doc.save(
-            output_path,
+        data = doc.tobytes(
             encryption=fitz.PDF_ENCRYPT_AES_256,
             owner_pw=owner_password or user_password,
             user_pw=user_password,
             permissions=perm,
         )
+    _write_bytes(output_path, data)
 
 
 def remove_password(input_path: str, output_path: str, password: str) -> None:
@@ -170,7 +182,7 @@ def remove_password(input_path: str, output_path: str, password: str) -> None:
         if doc.needs_pass:
             if not doc.authenticate(password):
                 raise ValueError("Password salah.")
-        os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-        doc.save(output_path, encryption=fitz.PDF_ENCRYPT_NONE)
+        data = doc.tobytes(encryption=fitz.PDF_ENCRYPT_NONE, garbage=3, deflate=True)
     finally:
         doc.close()
+    _write_bytes(output_path, data)

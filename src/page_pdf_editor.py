@@ -67,6 +67,9 @@ TOOLS = [
 ]
 
 
+UNDO_BYTES_BUDGET = 256 * 1024 * 1024  # total bytes of undo snapshots kept in RAM
+
+
 class PdfView(QGraphicsView):
     pressed = Signal(QPointF)
     moved = Signal(QPointF)
@@ -405,7 +408,10 @@ class PdfEditorPage(QWidget):
     # ----------------------------------------------------------- undo/redo
     def _push_undo(self):
         self._undo.append(self.doc.tobytes())
-        if len(self._undo) > 20:
+        # Each step is a full copy of the PDF: 20 steps of a 60 MB scan would
+        # hold 1.2 GB of RAM. Cap both the count and the total bytes (always
+        # keeping the last 2 steps) so big documents stay light on laptops.
+        while len(self._undo) > 20 or (len(self._undo) > 2 and sum(map(len, self._undo)) > UNDO_BYTES_BUDGET):
             self._undo.pop(0)
             self._saved_depth -= 1
         self.dirty = True

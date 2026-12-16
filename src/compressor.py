@@ -31,6 +31,7 @@ from typing import Callable, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import watermark
+from app_paths import batch_output_name
 
 SUPPORTED_INPUT_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 OUTPUT_FORMATS = ["JPEG", "WEBP", "PNG"]
@@ -184,10 +185,31 @@ def resolve_output_format(opts: CompressOptions, input_path: str) -> str:
     return "PNG"
 
 
+def _encodable(img: Image.Image, fmt: str) -> Image.Image:
+    """Brings unusual source modes into one the target encoder accepts.
+    Without this, a CMYK JPEG (common from print shops) failed as PNG/WebP and
+    a 16-bit PNG/TIFF (scanners, phones' RAW exports) failed as JPEG."""
+    mode = img.mode
+    if mode in ("RGB", "L"):
+        return img
+    if mode in ("RGBA", "P") or (mode == "LA" and fmt == "JPEG"):
+        return img  # handled by each encoder branch below
+    has_alpha = "A" in mode or "transparency" in img.info
+    if mode in ("I;16", "I;16B", "I;16L", "I;16N", "I", "F"):
+        # Scale 16/32-bit greyscale down to 8-bit instead of clipping to white.
+        arr_max = img.getextrema()[1] or 1
+        scale = 255.0 / max(255.0, float(arr_max))
+        return img.point(lambda v: v * scale).convert("L")
+    if fmt == "JPEG" and mode == "CMYK":
+        return img  # JPEG stores CMYK natively
+    return img.convert("RGBA" if has_alpha and fmt != "JPEG" else "RGB")
+
+
 def encode_bytes(img: Image.Image, fmt: str, quality: int, strip_metadata: bool = True) -> bytes:
     """Encode an already-prepared image to bytes. Public so the GUI can reuse it
     for live size estimates without touching disk."""
     buf = io.BytesIO()
+    img = _encodable(img, fmt)
 
     if fmt == "JPEG":
         work = img.convert("RGB") if img.mode in ("RGBA", "P", "LA") else img
@@ -274,6 +296,7 @@ def compress_one(
     output_dir: str,
     opts: CompressOptions,
     overwrite_suffix: str = "_compressed",
+    taken: Optional[set] = None,
 ) -> CompressResult:
     try:
         original_bytes = os.path.getsize(input_path)
@@ -282,7 +305,7 @@ def compress_one(
         ext = {"JPEG": ".jpg", "WEBP": ".webp", "PNG": ".png"}[fmt]
 
         base = os.path.splitext(os.path.basename(input_path))[0]
-        out_name = f"{base}{overwrite_suffix}{ext}"
+        out_name = batch_output_name(base, overwrite_suffix, ext, taken if taken is not None else set())
         output_path = os.path.join(output_dir, out_name)
 
         if opts.mode == "target_size":
@@ -324,8 +347,9 @@ def compress_batch(
 ) -> list[CompressResult]:
     results = []
     total = len(input_paths)
+    taken: set = set()
     for i, path in enumerate(input_paths, start=1):
-        result = compress_one(path, output_dir, opts)
+        result = compress_one(path, output_dir, opts, taken=taken)
         results.append(result)
         if progress_cb:
             progress_cb(i, total, result)
