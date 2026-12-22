@@ -36,7 +36,7 @@ komputer: `pip install -r requirements.txt`.
 - Tombol Delete menghapus file terpilih dari daftar; baris di Gabung PDF dan
   Gambar ke PDF bisa digeser dengan mouse.
 
-## Fitur baru (v2.1)
+## Fitur baru
 
 - Foto iPhone (HEIC/HEIF) dan AVIF bisa dibuka di semua alat foto (perlu `pillow-heif`).
 - Menu klik kanan Explorer "Kompres dengan Ringkas Studio" (dipasang installer, opsional).
