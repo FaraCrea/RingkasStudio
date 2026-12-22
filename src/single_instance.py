@@ -71,14 +71,28 @@ def early_handoff(argv: list[str]) -> None:
     # Another copy is running or still starting up: give it our files.
     from PySide6.QtCore import QCoreApplication
 
-    app = QCoreApplication.instance() or QCoreApplication(argv[:1])  # noqa: F841 - sockets need one
+    created = QCoreApplication.instance() is None
+    app = QCoreApplication.instance() or QCoreApplication(argv[:1])  # sockets want an app object
     paths = file_args(argv)
+
+    def release_app():
+        # This process is becoming the real app, which needs a QApplication;
+        # the temporary core app must be gone first.
+        if created and hasattr(app, "shutdown"):
+            app.shutdown()
+
     deadline = time.monotonic() + 25  # the primary may still be loading on a slow PC
     while time.monotonic() < deadline:
         if _send(paths):
             sys.exit(0)
+        if lock.tryLock(0):
+            # The other copy just closed (e.g. during an update): become the app.
+            _lock = lock
+            release_app()
+            return
         time.sleep(0.25)
     # The other copy never answered (hung?): start normally rather than do nothing.
+    release_app()
 
 
 def start_server(on_paths) -> object | None:

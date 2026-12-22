@@ -1,7 +1,7 @@
 ; Ringkas Studio - installer tunggal (Inno Setup 6)
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 #define AppName "Ringkas Studio"
-#define AppVer "2.0.1"
+#define AppVer "2.1.0"
 #define AppExe "RingkasStudio.exe"
 
 [Setup]

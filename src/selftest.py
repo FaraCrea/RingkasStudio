@@ -110,6 +110,34 @@ def run(result_path: str) -> int:
             raise FileNotFoundError(icon)
         return f"frozen={app_paths.is_frozen()}"
 
+    def phone_photos():
+        from PIL import Image
+        import compressor
+
+        missing = {".heic", ".avif"} - compressor.SUPPORTED_INPUT_EXTS
+        if missing:
+            raise RuntimeError("format belum didukung: " + ", ".join(sorted(missing)) +
+                               " (pip install pillow-heif, Pillow>=11.3)")
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "t.heic")
+            Image.new("RGB", (64, 48), (200, 40, 40)).save(src)
+            r = compressor.compress_one(src, d, compressor.CompressOptions(output_format="AUTO"))
+            if r.error:
+                raise RuntimeError(r.error)
+        return "HEIC + AVIF ok"
+
+    def ui_assets_and_single_instance():
+        import app_paths
+        import single_instance  # noqa: F401
+        from PySide6.QtNetwork import QLocalServer  # noqa: F401
+
+        names = ["check.png", "chevron-down.png", "chevron-up.png", "chevron-down-sm.png", "chevron-down-dim.png",
+                 "chevron-down-lt.png", "chevron-up-lt.png", "chevron-down-sm-lt.png", "chevron-down-dim-lt.png"]
+        missing = [n for n in names if not os.path.isfile(app_paths.resource_path("assets", "ui", n))]
+        if missing:
+            raise FileNotFoundError(", ".join(missing))
+        return f"{len(names)} ikon UI, QtNetwork ok"
+
     check("ffmpeg", ffmpeg)
     check("video tools", video_pipeline)
     check("background removal model", bg_removal)
@@ -117,6 +145,8 @@ def run(result_path: str) -> int:
     check("PDF + Word/Excel/PowerPoint", pdf_pipeline)
     check("whisper libs", ai_libs)
     check("Qt multimedia + assets", qt_multimedia)
+    check("foto iPhone (HEIC/AVIF)", phone_photos)
+    check("ikon UI + satu jendela", ui_assets_and_single_instance)
 
     lines.append("RESULT " + ("ALL OK" if failed == 0 else f"{failed} FAILED"))
     with open(result_path, "w", encoding="utf-8") as f:
