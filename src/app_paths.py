@@ -26,6 +26,27 @@ def batch_output_name(base: str, suffix: str, ext: str, taken: set) -> str:
     return name
 
 
+_BAD_NAME_CHARS = '<>:"/\\|?*'
+
+
+def render_name(pattern: str, base: str, index: int, total: int) -> str:
+    """Output base name from a user pattern for batch renaming:
+    {nama} = original name, {no} = 001, 002... (padded to the batch size),
+    {tanggal} = today as 2026-12-22. Characters Windows forbids are dropped;
+    an empty result falls back to the original name."""
+    import datetime
+
+    width = max(3, len(str(total)))
+    text = pattern
+    for token, value in (("{nama}", base), ("{no}", str(index).zfill(width)),
+                         ("{tanggal}", datetime.date.today().isoformat())):
+        text = text.replace(token, value)
+    if "{no}" not in pattern and "{nama}" not in pattern and total > 1:
+        text = f"{text}_{str(index).zfill(width)}"  # keep names unique in a batch
+    text = "".join(c for c in text if c not in _BAD_NAME_CHARS and ord(c) >= 32).strip(" .")
+    return text or base
+
+
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 

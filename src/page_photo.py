@@ -47,7 +47,9 @@ from ui_common import (
 
 PREVIEW_MAX = 1600
 UNDO_LIMIT = 8
-IMAGE_FILTER = "Gambar (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
+from compressor import image_file_filter  # noqa: E402
+
+IMAGE_FILTER = image_file_filter()
 
 SLIDERS = [
     ("brightness", "Kecerahan", -100, 100),

@@ -38,6 +38,69 @@ ACCENTS = {
 ACCENT, ACCENT_DIM, ACCENT_SOFT = ACCENTS["foto"]  # legacy names, default tint
 
 
+# ---------------------------------------------------------------- themes ----
+# The dark palette above is the source of truth. The light theme is the same
+# stylesheet with every dark colour swapped for its light counterpart, so the
+# two can never drift apart in structure. Switchable at runtime.
+THEME = "dark"
+LIGHT_MAP = {
+    # surfaces
+    "#13151a": "#f4f6fa", "#0f1115": "#ffffff", "#1b1e25": "#ffffff", "#21252e": "#ffffff",
+    "#0b0d11": "#eef1f6", "#14171e": "#ffffff", "#0e1014": "#e9edf3", "#101216": "#eef1f5",
+    "#14161b": "#f7f9fc", "#191c23": "#fbfcfe", "#1f232b": "#ffffff", "#15181e": "#ffffff",
+    "#1d2027": "#f6f8fb", "#1d2128": "#f3f6fb", "#2a2f3a": "#f7f9fd",
+    # hovers / pressed / controls
+    "#181b22": "#eef1f6", "#1c2027": "#eef2f8", "#1c2028": "#eef1f6", "#20232b": "#e4e8ef",
+    "#20242c": "#f3f5f9", "#232730": "#eef1f6", "#232833": "#eef1f6", "#262a33": "#f3f5f9",
+    "#272a31": "#e8ebf0", "#272b34": "#ffffff", "#2a1c1f": "#fdecee", "#2e333e": "#e9edf3",
+    "#323845": "#d5dae3", "#424857": "#c3c9d4", "#444b59": "#b9c0cc", "#4a5160": "#b0b8c6",
+    "#596073": "#a7afbd", "#5a606e": "#9aa2b1", "#eef4ff": "#ffffff",
+    # borders
+    "#2a2f39": "#d9dee7", "#23272f": "#e6e9ef", "#181b21": "#eef0f4", "#252a32": "#e1e4ea",
+    "#3a404d": "#c3c9d4",
+    # text
+    "#e9ebf1": "#1b1f27", "#b4bac8": "#4a5160", "#8a92a2": "#6b7384", "#586070": "#a3a9b5",
+    "#9fe3b0": "#1e8a3e", "#5ec26a": "#1e8a3e", "#ff7a7a": "#d43c3c",
+    # hero
+    "#1d2747": "#e6ecff", "#2b1f48": "#efe6ff", "#2c3350": "#d6def5",
+    # per-area tints (soft backgrounds) and bright accents (darker for contrast on white)
+    "#1d2540": "#e6ecff", "#17283d": "#e3f0ff", "#2a1f40": "#f0e8ff", "#3a2418": "#ffeee3", "#14352d": "#def7ef",
+    "#7c9cff": "#4a63d6", "#4da3ff": "#1f7ae0", "#b583ff": "#8a4fe0", "#ff9a5c": "#d9621f", "#33d1a6": "#13a37c",
+}
+
+
+def tc(color: str) -> str:
+    """Theme colour: the given dark-theme hex, or its light counterpart. For
+    the few places that paint by hand (empty states, PDF canvas)."""
+    return LIGHT_MAP.get(color.lower(), color) if THEME == "light" else color
+
+
+def _themed(css: str) -> str:
+    if THEME != "light":
+        return css
+    import re
+
+    css = re.sub(r"#[0-9a-fA-F]{6}\b", lambda m: LIGHT_MAP.get(m.group(0).lower(), m.group(0)), css)
+    for name in ("chevron-down-dim", "chevron-down-sm", "chevron-down", "chevron-up"):
+        css = css.replace(f"/{name}.png", f"/{name}-lt.png")
+    # White text only stays where it sits on a filled accent; on the light
+    # surfaces below it would vanish, so it becomes the normal dark text.
+    for selector in ('QPushButton[role="tool"]:hover', 'QPushButton[role="tool"]:checked',
+                     "QListWidget#pageGrid::item:selected", "QTabBar::tab:selected"):
+        css = re.sub(re.escape(selector) + r"(\s*\{[^}]*?)color:\s*white", lambda m, sel=selector: sel + m.group(1) + "color: #1b1f27", css)
+    return css
+
+
+def set_theme(name: str) -> None:
+    global THEME
+    THEME = "light" if name == "light" else "dark"
+
+
+def build_stylesheet() -> str:
+    """App-wide stylesheet for the current theme."""
+    return _themed(STYLESHEET)
+
+
 def _ui_icon(name: str) -> str:
     """Absolute, forward-slash path to a small SVG in assets/ui — Qt's QSS
     url() wants forward slashes even on Windows. Falls back to "" so a
@@ -66,7 +129,7 @@ def accent_qss(area: str) -> str:
     just that page without touching the others."""
     a, dim, soft = ACCENTS[area]
     CHECK_IMG = _img("check.png")
-    return f"""
+    return _themed(f"""
 QGroupBox::title {{ color: {a}; }}
 QWidget#pageHeader {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {soft}, stop:0.55 {BG}, stop:1 {BG});
@@ -102,14 +165,14 @@ QTableWidget::item:selected {{ background-color: {dim}; }}
 QComboBox QAbstractItemView {{ selection-background-color: {dim}; }}
 QLabel[role="chip"] {{ background-color: {soft}; color: {a}; }}
 QTabBar::tab:selected {{ border-top: 2px solid {a}; }}
-"""
+""")
 
 
 def nav_button_qss(area: str) -> str:
     a, _dim, soft = ACCENTS[area]
-    return (
+    return _themed(
         f"QPushButton#navBtn:checked {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
-        f"stop:0 {soft}, stop:1 rgba(0,0,0,0)); color: white; "
+        f"stop:0 {soft}, stop:1 rgba(0,0,0,0)); color: {'#1b1f27' if THEME == 'light' else 'white'}; "
         f"border-left: 3px solid {a}; font-weight: 700; }}"
     )
 
@@ -170,6 +233,7 @@ QFrame#hero {{
 QFrame#hero QLabel {{ background: transparent; }}
 QLabel#heroTitle {{ font-family: {DISPLAY_STACK}; font-size: 24pt; font-weight: 800; }}
 QLabel#heroSub {{ color: {TEXT_DIM}; font-size: 10.5pt; }}
+QLabel#heroStat {{ color: #9fe3b0; font-size: 10pt; font-weight: 700; padding-top: 6px; }}
 QFrame#homeCard {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #21252e, stop:1 #181b21);
     border: 1px solid {BORDER}; border-radius: 18px;

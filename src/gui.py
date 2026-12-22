@@ -13,6 +13,14 @@ import os
 import subprocess
 import sys
 
+if __name__ == "__main__":
+    # Before the heavy imports: if Ringkas Studio is already running, hand our
+    # files (from the Explorer right-click menu) to it and quit right away.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import single_instance
+
+    single_instance.early_handoff(sys.argv)
+
 from PIL import Image
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QSize, QTimer, QUrl, Qt, QThread, Signal
 from PySide6.QtGui import (
@@ -62,13 +70,15 @@ from compressor import (
     CompressResult,
     compress_batch,
     estimate_size,
+    image_file_filter,
     prepare_image,
     recommend,
     resolve_output_format,
     search_quality_for_target,
 )
 from app_paths import APP_NAME, APP_VERSION, harden_subprocess, is_frozen, resource_path
-from style import ACCENTS, STYLESHEET, WARN, accent_qss, nav_button_qss
+import style  # noqa: E402
+from style import ACCENTS, WARN, accent_qss, nav_button_qss, tc
 from video_compressor import (
     IG_PRESET_QUALITY,
     IG_PRESETS,
@@ -111,6 +121,7 @@ SPEED_NORMAL_INDEX = next(i for i, (_label, mult) in enumerate(SPEED_PRESETS) if
 
 from update_ui import UpdateDialog, silent_startup_check  # noqa: E402
 from ui_common import (  # noqa: E402 - shared helpers live in ui_common.py
+    PresetBar,
     move_rows,
     refill_list,
     video_preview_stack,
@@ -148,7 +159,8 @@ class CompressWorker(QThread):
             self.progress.emit(i, total, result)
 
         results = compress_batch(self.paths, self.output_dir, self.opts, progress_cb=cb,
-                                  should_stop=lambda: self._stop)
+                                  should_stop=lambda: self._stop,
+                                  name_pattern=getattr(self, "name_pattern", ""))
         self.finished_all.emit(results)
 
 
@@ -172,7 +184,8 @@ class VideoCompressWorker(QThread):
             self.file_progress.emit(i, total, pct, result)
 
         results = compress_video_batch(self.paths, self.output_dir, self.opts, file_progress_cb=cb,
-                                  should_stop=lambda: self._stop)
+                                  should_stop=lambda: self._stop,
+                                  name_pattern=getattr(self, "name_pattern", ""))
         self.finished_all.emit(results)
 
 
@@ -220,7 +233,8 @@ class PdfCompressWorker(QThread):
             self.progress.emit(i, total, result)
 
         results = pdfc.compress_batch(self.paths, self.output_dir, self.opts, progress_cb=cb,
-                                  should_stop=lambda: self._stop)
+                                  should_stop=lambda: self._stop,
+                                  name_pattern=getattr(self, "name_pattern", ""))
         self.finished_all.emit(results)
 
 
@@ -284,6 +298,48 @@ def _suggest_name(source: str | None, suffix: str, ext: str = ".pdf") -> str:
         return ""
     base = os.path.splitext(os.path.basename(source))[0]
     return os.path.join(os.path.dirname(source), f"{base}{suffix}{ext}")
+
+
+# Ready-made "Tujuan" presets for the Kompres pages. Each only fills the
+# page's existing controls (keys match the PresetBar widget maps).
+_MAXDIM = "Batasi sisi terpanjang (px)"
+PHOTO_PURPOSES = {
+    "Kirim WhatsApp (tajam dan ringan)": {"format": "JPEG", "quality_mode": True, "quality": 80,
+                                          "resize": _MAXDIM, "max_dim": 1600, "strip": True},
+    "Upload formulir / pas foto (maks 200 KB)": {"format": "JPEG", "target": True, "target_kb": 195,
+                                                 "resize": _MAXDIM, "max_dim": 1200, "strip": True},
+    "Lampiran email (maks 500 KB per foto)": {"format": "JPEG", "target": True, "target_kb": 490,
+                                              "resize": _MAXDIM, "max_dim": 1920, "strip": True},
+    "Marketplace / katalog toko (1200x1200)": {"format": "JPEG", "quality_mode": True, "quality": 85,
+                                               "resize": "Preset Media Sosial (Instagram / Facebook / Marketplace)",
+                                               "social": "Facebook Marketplace — Listing 1:1 (1200x1200)",
+                                               "strip": True},
+    "Website / toko online (WebP)": {"format": "WEBP", "quality_mode": True, "quality": 80,
+                                     "resize": _MAXDIM, "max_dim": 1600, "strip": True},
+    "Arsip kualitas tinggi (tanpa resize)": {"format": "JPEG", "quality_mode": True, "quality": 92,
+                                             "resize": "Tidak resize", "strip": False},
+}
+VIDEO_PURPOSES = {
+    "Kirim WhatsApp (maks 16 MB)": {"format": "MP4 (H.264 — paling kompatibel)", "target": True,
+                                    "target_kb": 15000, "resize": _MAXDIM, "max_dim": 1280,
+                                    "fps_on": True, "fps": 30, "speed": "1x (Normal)", "keep_audio": True},
+    "Lampiran email (maks 25 MB)": {"format": "MP4 (H.264 — paling kompatibel)", "target": True,
+                                    "target_kb": 24000, "resize": _MAXDIM, "max_dim": 1280,
+                                    "fps_on": True, "fps": 30, "speed": "1x (Normal)", "keep_audio": True},
+    "Instagram Reels / Story": {"format": "MP4 (H.264 — paling kompatibel)", "quality_mode": True, "quality": 78,
+                                "resize": "Preset Instagram (Feed / Reels / Story)",
+                                "social": "Instagram — Reels / Story 9:16 (1080x1920)", "fps_on": False,
+                                "speed": "1x (Normal)", "keep_audio": True},
+    "Hemat ruang penyimpanan (H.265)": {"format": "MP4 (H.265/HEVC — lebih hemat ukuran)", "quality_mode": True,
+                                        "quality": 72, "resize": "Tidak resize", "fps_on": False,
+                                        "speed": "1x (Normal)", "keep_audio": True},
+}
+PDF_PURPOSES = {
+    "Upload formulir (maks 500 KB)": {"target": True, "target_kb": 490, "resize_on": True, "max_dim": 1600},
+    "Upload formulir (maks 1 MB)": {"target": True, "target_kb": 990, "resize_on": True, "max_dim": 2000},
+    "Lampiran email (maks 10 MB)": {"target": True, "target_kb": 9800, "resize_on": True, "max_dim": 2400},
+    "Nyaman dibaca, tetap ringan": {"quality_mode": True, "quality": 75, "resize_on": True, "max_dim": 2000},
+}
 
 
 class _DropPage(QWidget):
@@ -390,6 +446,7 @@ NAV_ITEMS = [
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self._themed: list = []  # (widget, stylesheet factory) re-applied on theme change
         self.setWindowTitle(f"{APP_NAME}")
         self.resize(1340, 900)
         # Sidebar (232px) + the widest tab content need room; below this the
@@ -514,6 +571,16 @@ class MainWindow(QMainWindow):
             self._pages[key] = self.stack.addWidget(widget)
         self._goto("home")
         self._apply_default_tooltips()
+        # Very long option texts ("Facebook Marketplace — Listing 1:1 ...")
+        # must not push the settings column wider than the window; the
+        # drop-down list still shows the full text.
+        for combo in self.findChildren(QComboBox):
+            if combo.sizeHint().width() > 260:
+                combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                combo.setMinimumContentsLength(18)
+                if not combo.toolTip():
+                    combo.currentTextChanged.connect(combo.setToolTip)
+                    combo.setToolTip(combo.currentText())
         for key, tip in self._NAV_TIPS.items():
             if key in self._nav_buttons:
                 self._nav_buttons[key].setToolTip(tip)
@@ -521,6 +588,8 @@ class MainWindow(QMainWindow):
 
     # -- shell pieces: sidebar / page wrapper / home --
     def _goto(self, key: str):
+        if key == "home":
+            self._refresh_home_stats()
         self.stack.setCurrentIndex(self._pages[key])
         self._nav_buttons[key].setChecked(True)
 
@@ -576,6 +645,7 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setStyleSheet(nav_button_qss(area))
+            self._themed.append((btn, lambda a=area: nav_button_qss(a)))
             btn.clicked.connect(lambda _=False, k=key: self._goto(k))
             group.addButton(btn)
             self._nav_buttons[key] = btn
@@ -585,12 +655,22 @@ class MainWindow(QMainWindow):
         foot = WrapLabel("🔐 Semua diproses lokal di komputer ini — file tidak dikirim ke mana pun.")
         foot.setProperty("role", "muted")
         lay.addWidget(foot)
-        btn_up = QPushButton(f"⚙   Pengaturan  ·  v{APP_VERSION}")
+        btn_up = QPushButton("⚙   Pengaturan")
         btn_up.setObjectName("footerBtn")
-        btn_up.setToolTip("Pengaturan dan cek update aplikasi")
+        btn_up.setToolTip(f"Pengaturan dan cek update aplikasi  ·  versi {APP_VERSION}")
         btn_up.setCursor(Qt.PointingHandCursor)
         btn_up.clicked.connect(lambda: UpdateDialog(self).exec())
-        lay.addWidget(btn_up)
+        foot_row = QHBoxLayout()
+        foot_row.setSpacing(6)
+        foot_row.addWidget(btn_up, 1)
+        self.theme_btn = QPushButton()
+        self.theme_btn.setObjectName("footerBtn")
+        self.theme_btn.setCursor(Qt.PointingHandCursor)
+        self.theme_btn.setFixedWidth(44)
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        self._sync_theme_button()
+        foot_row.addWidget(self.theme_btn)
+        lay.addLayout(foot_row)
         return bar
 
     def _wrap_page(self, area: str, icon: str, title: str, subtitle: str, body: QWidget,
@@ -600,6 +680,7 @@ class MainWindow(QMainWindow):
         area's accent stylesheet."""
         page = QWidget()
         page.setStyleSheet(accent_qss(area))
+        self._themed.append((page, lambda a=area: accent_qss(a)))
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -674,6 +755,7 @@ class MainWindow(QMainWindow):
         page = _DropPage()
         page.filesDropped.connect(self._route_home_drop)
         page.setStyleSheet(accent_qss("home"))
+        self._themed.append((page, lambda: accent_qss("home")))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -696,6 +778,10 @@ class MainWindow(QMainWindow):
         s.setObjectName("heroSub")
         hl.addWidget(t)
         hl.addWidget(s)
+        self.home_stats_label = WrapLabel("")
+        self.home_stats_label.setObjectName("heroStat")
+        hl.addWidget(self.home_stats_label)
+        self._refresh_home_stats()
         lay.addWidget(hero)
 
         def section(label: str, cards: list[tuple], columns: int):
@@ -738,6 +824,23 @@ class MainWindow(QMainWindow):
         out.addWidget(scroll)
         return page
 
+    def _name_pattern_row(self, layout) -> QLineEdit:
+        """Optional batch rename for the output files (e.g. produk-{no})."""
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        cap = QLabel("Nama hasil")
+        cap.setProperty("role", "muted")
+        edit = QLineEdit()
+        edit.setPlaceholderText("Kosong = nama asli + _compressed. Contoh: produk-{no}")
+        edit.setToolTip("Ganti nama semua file hasil sekaligus.\n"
+                        "{no} = 001, 002, ...   {nama} = nama asli   {tanggal} = tanggal hari ini\n"
+                        "Contoh: produk-{no} menghasilkan produk-001.jpg, produk-002.jpg")
+        edit.setClearButtonEnabled(True)
+        row.addWidget(cap)
+        row.addWidget(edit, 1)
+        layout.addLayout(row)
+        return edit
+
     @staticmethod
     def _saved_item(result) -> QTableWidgetItem:
         """'Hemat' cell in plain words: % saved, 'sudah paling kecil' when the
@@ -746,15 +849,15 @@ class MainWindow(QMainWindow):
             item = QTableWidgetItem("0% (file asli sudah paling kecil)")
             item.setToolTip("Hasil kompres malah lebih besar, jadi file asli yang disimpan "
                             "(metadata tetap dihapus kalau opsinya aktif).")
-            item.setForeground(QColor("#8a92a2"))
+            item.setForeground(QColor(tc("#8a92a2")))
         elif result.saved_percent >= 0:
             item = QTableWidgetItem(f"{result.saved_percent:.1f}%")
-            item.setForeground(QColor("#5ec26a"))
+            item.setForeground(QColor(tc("#5ec26a")))
         else:
             item = QTableWidgetItem(f"+{abs(result.saved_percent):.1f}% (lebih besar)")
             item.setToolTip("Hasil lebih besar karena ada perubahan yang diminta (resize, watermark, "
                             "ganti format, dll) atau file asli sudah sangat efisien.")
-            item.setForeground(QColor(WARN))
+            item.setForeground(QColor(tc(WARN)))
         return item
 
     # ------------------------------------------------------- action bar ----
@@ -821,6 +924,8 @@ class MainWindow(QMainWindow):
                      cancelled: bool = False) -> None:
         """Leaves a clear result in the bar (the status bar message fades after
         a few seconds) and scrolls the results table into view."""
+        if before > after:
+            self._add_to_saved_stats(before - after, ok)
         if cancelled:
             bar.info.setText(f"Dibatalkan  ·  {ok} file sudah selesai dan tersimpan")
         elif total and before:
@@ -894,6 +999,7 @@ class MainWindow(QMainWindow):
         out_btn.clicked.connect(self.pick_output_dir)
         open_out_btn.clicked.connect(lambda: self._open_dir(self.output_dir))
         left.addLayout(out_row)
+        self.name_pattern_edit = self._name_pattern_row(left)
 
         root.addWidget(left_box, 3)
 
@@ -1114,6 +1220,13 @@ class MainWindow(QMainWindow):
         right_scroll.setWidget(right_container)
         root.addWidget(right_scroll, 4)
 
+        self.photo_presets = PresetBar("foto", {
+            "format": self.format_combo, "target": self.target_radio, "quality_mode": self.quality_radio,
+            "quality": self.quality_slider, "target_kb": self.target_spin, "resize": self.resize_combo,
+            "max_dim": self.max_dim_spin, "scale": self.scale_spin, "social": self.preset_combo,
+            "strip": self.strip_meta_checkbox, "keep": self.keep_orig_checkbox,
+        }, PHOTO_PURPOSES, self._schedule_estimate)
+        right.insertWidget(0, self.photo_presets)
         self.photo_bar = self._make_action_bar(
             self.list_widget, self.run_btn, self.progress_bar, "foto", lambda: self.output_dir)
         self.photo_bar.scroll, self.photo_bar.table = right_scroll, self.results_table
@@ -1135,7 +1248,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ actions ----
     def pick_files(self):
-        filters = "Gambar (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
+        filters = image_file_filter()
         paths, _ = QFileDialog.getOpenFileNames(self, "Pilih Foto (bisa banyak)", "", filters)
         if paths:
             self.add_files(paths)
@@ -1287,6 +1400,65 @@ class MainWindow(QMainWindow):
             for label in ("split_output_label", "pdf2img_output_label"):
                 st.setValue(f"out/{label}", getattr(self, label).text())
             st.setValue("out/convert", self.convert_page.outdir)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # -- "Total hemat" counter shown on the home page --
+    @staticmethod
+    def _saved_stats() -> tuple[int, int]:
+        try:
+            from PySide6.QtCore import QSettings
+            st = QSettings("FaraCrea", "RingkasStudio")
+            return int(st.value("stats/saved_bytes", 0) or 0), int(st.value("stats/files", 0) or 0)
+        except Exception:  # noqa: BLE001
+            return 0, 0
+
+    def _add_to_saved_stats(self, saved_bytes: int, files: int) -> None:
+        try:
+            from PySide6.QtCore import QSettings
+            total, count = self._saved_stats()
+            st = QSettings("FaraCrea", "RingkasStudio")
+            st.setValue("stats/saved_bytes", total + int(saved_bytes))
+            st.setValue("stats/files", count + int(files))
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_home_stats()
+
+    def _refresh_home_stats(self) -> None:
+        label = getattr(self, "home_stats_label", None)
+        if label is None:
+            return
+        total, count = self._saved_stats()
+        if total <= 0:
+            label.setText("Ruang yang kamu hemat akan dihitung di sini setiap kali selesai kompres.")
+            return
+        label.setText(f"💾  Total ruang yang sudah kamu hemat: {human_size(total)} dari {count} file")
+
+    # -- light / dark theme --
+    def _sync_theme_button(self) -> None:
+        light = style.THEME == "light"
+        self.theme_btn.setText("🌙" if light else "☀")
+        self.theme_btn.setToolTip("Ganti ke tema gelap" if light else "Ganti ke tema terang")
+
+    def _toggle_theme(self) -> None:
+        self.apply_theme("dark" if style.THEME == "light" else "light")
+
+    def apply_theme(self, name: str) -> None:
+        """Switches light/dark instantly, no restart: re-applies the app and
+        per-page stylesheets and repaints the hand-drawn parts."""
+        style.set_theme(name)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(style.build_stylesheet())
+        for widget, factory in self._themed:
+            widget.setStyleSheet(factory())
+        self.pdf_editor.view.setBackgroundBrush(QColor(tc("#0e1014")))
+        for w in self.findChildren(QWidget):
+            w.update()
+        self._sync_theme_button()
+        try:
+            from PySide6.QtCore import QSettings
+            QSettings("FaraCrea", "RingkasStudio").setValue("ui/theme", style.THEME)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1620,6 +1792,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setToolTip("Hentikan proses (file yang sudah selesai tetap disimpan)")
 
         self.worker = CompressWorker(list(self.input_paths), self.output_dir, opts)
+        self.worker.name_pattern = self.name_pattern_edit.text()
         self.worker.progress.connect(self.on_progress)
         self.worker.finished_all.connect(self.on_finished)
         self.worker.start()
@@ -1728,6 +1901,7 @@ class MainWindow(QMainWindow):
         out_btn.clicked.connect(self.pick_video_output_dir)
         open_out_btn.clicked.connect(lambda: self._open_dir(self.video_output_dir))
         left.addLayout(out_row)
+        self.video_name_pattern_edit = self._name_pattern_row(left)
 
         root.addWidget(left_box, 3)
 
@@ -2000,6 +2174,16 @@ class MainWindow(QMainWindow):
         right_scroll.setWidget(right_container)
         root.addWidget(right_scroll, 4)
 
+        self.video_presets = PresetBar("video", {
+            "format": self.video_format_combo, "target": self.video_target_radio,
+            "quality_mode": self.video_quality_radio, "quality": self.video_quality_slider,
+            "target_kb": self.video_target_spin, "resize": self.video_resize_combo,
+            "max_dim": self.video_max_dim_spin, "scale": self.video_scale_spin, "social": self.video_preset_combo,
+            "fps_on": self.video_fps_checkbox, "fps": self.video_fps_spin, "speed": self.video_speed_combo,
+            "keep_audio": self.video_audio_keep_radio, "mute": self.video_audio_mute_radio,
+            "strip": self.video_strip_meta_checkbox, "keep": self.video_keep_orig_checkbox,
+        }, VIDEO_PURPOSES, self._schedule_video_info)
+        right.insertWidget(0, self.video_presets)
         self.video_bar = self._make_action_bar(
             self.video_list_widget, self.video_run_btn, self.video_progress_bar, "video",
             lambda: self.video_output_dir)
@@ -2311,6 +2495,7 @@ class MainWindow(QMainWindow):
         self.video_run_btn.setToolTip("Hentikan proses (file yang sudah selesai tetap disimpan)")
 
         self.video_worker = VideoCompressWorker(list(self.video_input_paths), self.video_output_dir, opts)
+        self.video_worker.name_pattern = self.video_name_pattern_edit.text()
         self.video_worker.file_progress.connect(self.on_video_file_progress)
         self.video_worker.finished_all.connect(self.on_video_finished)
         self.video_worker.start()
@@ -2418,6 +2603,7 @@ class MainWindow(QMainWindow):
         out_btn.clicked.connect(self.pick_pdf_output_dir)
         open_out_btn.clicked.connect(lambda: self._open_dir(self.pdf_output_dir))
         left.addLayout(out_row)
+        self.pdf_name_pattern_edit = self._name_pattern_row(left)
 
         root.addWidget(left_box, 3)
 
@@ -2562,6 +2748,13 @@ class MainWindow(QMainWindow):
         right_scroll.setWidget(right_container)
         root.addWidget(right_scroll, 4)
 
+        self.pdf_presets = PresetBar("pdf", {
+            "target": self.pdf_target_radio, "quality_mode": self.pdf_quality_radio,
+            "quality": self.pdf_quality_slider, "target_kb": self.pdf_target_spin,
+            "resize_on": self.pdf_resize_checkbox, "max_dim": self.pdf_max_dim_spin,
+            "strip": self.pdf_strip_meta_checkbox, "keep": self.pdf_keep_orig_checkbox,
+        }, PDF_PURPOSES, self._schedule_pdf_estimate)
+        right.insertWidget(0, self.pdf_presets)
         self.pdf_bar = self._make_action_bar(
             self.pdf_list_widget, self.pdf_run_btn, self.pdf_progress_bar, "PDF", lambda: self.pdf_output_dir)
         self.pdf_bar.scroll, self.pdf_bar.table = right_scroll, self.pdf_results_table
@@ -2726,6 +2919,7 @@ class MainWindow(QMainWindow):
         self.pdf_run_btn.setToolTip("Hentikan proses (file yang sudah selesai tetap disimpan)")
 
         self.pdf_worker = PdfCompressWorker(list(self.pdf_input_paths), self.pdf_output_dir, opts)
+        self.pdf_worker.name_pattern = self.pdf_name_pattern_edit.text()
         self.pdf_worker.progress.connect(self.on_pdf_progress)
         self.pdf_worker.finished_all.connect(self.on_pdf_finished)
         self.pdf_worker.start()
@@ -3363,7 +3557,7 @@ class MainWindow(QMainWindow):
         return central
 
     def _img2pdf_pick_files(self):
-        filters = "Gambar (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
+        filters = image_file_filter()
         paths, _ = QFileDialog.getOpenFileNames(self, "Pilih Gambar (bisa banyak)", "", filters)
         if paths:
             self._img2pdf_add_files(paths)
@@ -3588,7 +3782,12 @@ def main():
                 setattr(sys, stream_name, open(os.devnull, "w", encoding="utf-8"))
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setStyleSheet(STYLESHEET)
+    try:
+        from PySide6.QtCore import QSettings
+        style.set_theme(str(QSettings("FaraCrea", "RingkasStudio").value("ui/theme", "dark")))
+    except Exception:  # noqa: BLE001
+        pass
+    app.setStyleSheet(style.build_stylesheet())
     from ui_common import IndonesianQtTranslator
     app._id_translator = IndonesianQtTranslator(app)  # keep a reference
     app.installTranslator(app._id_translator)
@@ -3597,6 +3796,36 @@ def main():
         app.setWindowIcon(QIcon(icon_path))
     window = MainWindow()
     window.show()
+    import single_instance
+
+    pending: list[str] = []
+    flush_timer = QTimer(window)
+    flush_timer.setSingleShot(True)
+
+    def bring_to_front():
+        if window.isMinimized():
+            window.showNormal()
+        window.raise_()
+        window.activateWindow()
+
+    def flush():
+        paths = list(dict.fromkeys(pending))
+        pending.clear()
+        bring_to_front()
+        if paths:
+            window._route_home_drop(paths)
+
+    def on_paths(paths: list[str]):
+        # Explorer starts one process per selected file; collect them for a
+        # moment so 20 photos arrive as one batch, not 20 page switches.
+        pending.extend(paths)
+        flush_timer.start(400)
+
+    flush_timer.timeout.connect(flush)
+    app._instance_server = single_instance.start_server(on_paths)  # keep a reference
+    initial = single_instance.file_args(sys.argv)
+    if initial:
+        QTimer.singleShot(300, lambda: on_paths(initial))
     QTimer.singleShot(4000, lambda: silent_startup_check(window))
     sys.exit(app.exec())
 

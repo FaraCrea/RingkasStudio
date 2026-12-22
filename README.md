@@ -36,6 +36,17 @@ komputer: `pip install -r requirements.txt`.
 - Tombol Delete menghapus file terpilih dari daftar; baris di Gabung PDF dan
   Gambar ke PDF bisa digeser dengan mouse.
 
+## Fitur baru (v2.1)
+
+- Foto iPhone (HEIC/HEIF) dan AVIF bisa dibuka di semua alat foto (perlu `pillow-heif`).
+- Menu klik kanan Explorer "Kompres dengan Ringkas Studio" (dipasang installer, opsional).
+  Banyak file terpilih masuk ke satu jendela; membuka aplikasi lagi hanya memunculkan jendela yang ada.
+- Pilihan "Tujuan" di halaman Kompres: Kirim WhatsApp, upload formulir maks 200 KB / 500 KB / 1 MB,
+  lampiran email, marketplace, Instagram, dan lainnya. Pengaturan sendiri bisa disimpan sebagai favorit.
+- Kolom "Nama hasil" untuk ganti nama massal: `produk-{no}`, `{nama}`, `{tanggal}`.
+- Total ruang yang sudah dihemat tampil di Beranda.
+- Tema terang dan gelap (tombol di menu samping, langsung berganti).
+
 ## Fitur (Kompres Foto)
 
 - **Batch**: drag & drop banyak file/folder sekaligus, atau tombol "Tambah File..." (multi-select).

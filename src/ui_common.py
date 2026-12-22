@@ -13,6 +13,8 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QThread, S
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage, QPixmap, QTransform
 from PySide6.QtWidgets import QComboBox, QLabel, QLayout, QLayoutItem, QListWidget, QSizePolicy, QWidget
 
+from style import tc
+
 
 class WrapLabel(QLabel):
     """Word-wrapping QLabel that reliably reserves enough vertical space.
@@ -256,8 +258,8 @@ class DropListWidget(QListWidget):
         p = QPainter(self.viewport())
         p.setRenderHint(QPainter.Antialiasing)
         r = self.viewport().rect().adjusted(8, 8, -8, -8)
-        accent = QColor("#7c9cff")
-        pen = QPen(accent if self._drag_active else QColor("#3a404d"), 1.6, Qt.DashLine)
+        accent = QColor(tc("#7c9cff"))
+        pen = QPen(accent if self._drag_active else QColor(tc("#3a404d")), 1.6, Qt.DashLine)
         p.setPen(pen)
         if self._drag_active:
             fill = QColor(accent)
@@ -274,7 +276,7 @@ class DropListWidget(QListWidget):
         icon_px = 30 if h > 150 else 20
         f.setPointSizeF(icon_px * 0.75)
         p.setFont(f)
-        p.setPen(QColor("#e9ebf1"))
+        p.setPen(QColor(tc("#e9ebf1")))
         block = icon_px + 50
         top = r.top() + max(0, (h - block) // 2)
         p.drawText(QRect(r.left(), top, r.width(), icon_px + 6), Qt.AlignHCenter | Qt.AlignVCenter, self._empty_icon)
@@ -284,7 +286,7 @@ class DropListWidget(QListWidget):
         title = "Lepaskan untuk menambahkan" if self._drag_active else self._empty_title
         p.drawText(QRect(r.left() + 8, top + icon_px + 8, r.width() - 16, 22), Qt.AlignHCenter | Qt.AlignVCenter, title)
         p.setFont(self.font())
-        p.setPen(QColor("#8a92a2"))
+        p.setPen(QColor(tc("#8a92a2")))
         if not self._drag_active:
             p.drawText(QRect(r.left() + 8, top + icon_px + 30, r.width() - 16, 20), Qt.AlignHCenter | Qt.AlignVCenter,
                        self._empty_sub)
@@ -330,11 +332,14 @@ def video_preview_stack(video_widget: QWidget, player, title: str, subtitle: str
     v = QVBoxLayout(holder)
     v.addStretch(1)
     for text, css in (("\U0001F3AC", "font-size: 26pt;"), (title, "font-weight: 700; font-size: 11pt;"),
-                      (subtitle, "color: #8a92a2;")):
+                      (subtitle, "")):
         lab = QLabel(text)
         lab.setAlignment(Qt.AlignCenter)
         lab.setWordWrap(True)
-        lab.setStyleSheet(css)
+        if css:
+            lab.setStyleSheet(css)
+        else:
+            lab.setProperty("role", "muted")  # themed colour, follows light/dark
         v.addWidget(lab)
     v.addStretch(1)
     stack.addWidget(holder)
@@ -379,6 +384,154 @@ class IndonesianQtTranslator(QTranslator):
 
     def isEmpty(self):  # noqa: N802
         return False
+
+
+class PresetBar(QWidget):
+    """"Tujuan" row for a Kompres page: a combo of ready-made purposes (Kirim
+    WA, upload formulir maks 200 KB, ...) plus the user's own saved presets,
+    with Simpan and Hapus buttons. Choosing one fills the page's existing
+    controls, so nothing about how compression works changes.
+
+    `widgets` maps a key to a control; values are read/written by type
+    (combo text, checkbox/radio state, slider/spin value). User presets are
+    kept as JSON in QSettings (a few hundred bytes)."""
+
+    def __init__(self, page_key: str, widgets: dict, builtins: dict[str, dict], on_applied: Callable | None = None,
+                 parent=None):
+        from PySide6.QtWidgets import QHBoxLayout, QPushButton
+
+        super().__init__(parent)
+        self.page_key, self.widgets, self.builtins, self.on_applied = page_key, widgets, builtins, on_applied
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        cap = QLabel("Tujuan:")
+        cap.setProperty("role", "caption")
+        lay.addWidget(cap)
+        self.combo = QComboBox()
+        self.combo.setToolTip("Pilih tujuan, pengaturan di bawah langsung terisi. Masih bisa diubah sesudahnya.")
+        self.combo.activated.connect(self._apply_index)
+        # Long preset names must not force the settings column wider.
+        self.combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(12)
+        lay.addWidget(self.combo, 1)
+        self.save_btn = QPushButton("★ Simpan")
+        self.save_btn.setToolTip("Simpan pengaturan sekarang sebagai pilihan tujuan sendiri")
+        self.save_btn.clicked.connect(self._save_current)
+        lay.addWidget(self.save_btn)
+        self.del_btn = QPushButton("Hapus")
+        self.del_btn.setMaximumWidth(70)
+        self.del_btn.setToolTip("Hapus favorit yang sedang dipilih (tujuan bawaan tidak bisa dihapus)")
+        self.del_btn.clicked.connect(self._delete_current)
+        lay.addWidget(self.del_btn)
+        self.reload()
+
+    # -- storage
+    def _settings(self):
+        from PySide6.QtCore import QSettings
+
+        return QSettings("FaraCrea", "RingkasStudio")
+
+    def user_presets(self) -> dict[str, dict]:
+        import json
+
+        raw = self._settings().value(f"presets/{self.page_key}", "")
+        try:
+            data = json.loads(raw) if raw else {}
+            return data if isinstance(data, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def _store(self, presets: dict) -> None:
+        import json
+
+        self._settings().setValue(f"presets/{self.page_key}", json.dumps(presets, ensure_ascii=False))
+
+    # -- state
+    def state(self) -> dict:
+        from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QAbstractSpinBox
+
+        out = {}
+        for key, w in self.widgets.items():
+            if isinstance(w, QComboBox):
+                out[key] = w.currentText()
+            elif isinstance(w, QAbstractButton):
+                out[key] = w.isChecked()
+            elif isinstance(w, (QAbstractSlider, QAbstractSpinBox)):
+                out[key] = w.value()
+        return out
+
+    def apply(self, values: dict) -> None:
+        from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QAbstractSpinBox
+
+        for key, val in values.items():
+            w = self.widgets.get(key)
+            if w is None:
+                continue
+            if isinstance(w, QComboBox):
+                i = w.findText(str(val))
+                if i >= 0:
+                    w.setCurrentIndex(i)
+            elif isinstance(w, QAbstractButton):
+                w.setChecked(bool(val))
+            elif isinstance(w, (QAbstractSlider, QAbstractSpinBox)):
+                w.setValue(val)
+        if self.on_applied:
+            self.on_applied()
+
+    # -- UI
+    def reload(self, select: str = "") -> None:
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.addItem("Pilih tujuan (opsional)...")
+        for name in self.builtins:
+            self.combo.addItem(name, ("builtin", name))
+        for name in self.user_presets():
+            self.combo.addItem(f"\u2605 {name}", ("user", name))
+        if select:
+            i = self.combo.findText(f"\u2605 {select}")
+            self.combo.setCurrentIndex(max(0, i))
+        self.combo.blockSignals(False)
+        self._sync_delete()
+
+    def _sync_delete(self) -> None:
+        data = self.combo.currentData()
+        self.del_btn.setEnabled(bool(data) and data[0] == "user")
+
+    def _apply_index(self, index: int) -> None:
+        data = self.combo.itemData(index)
+        self._sync_delete()
+        if not data:
+            return
+        kind, name = data
+        values = self.builtins.get(name) if kind == "builtin" else self.user_presets().get(name)
+        if values:
+            self.apply(values)
+
+    def _save_current(self) -> None:
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+        name, ok = QInputDialog.getText(self, "Simpan favorit", "Nama favorit (mis. Foto produk toko):")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        presets = self.user_presets()
+        if name in presets and QMessageBox.question(
+                self, "Nama sudah ada", f"Favorit \"{name}\" sudah ada. Timpa dengan pengaturan sekarang?") \
+                != QMessageBox.Yes:
+            return
+        presets[name] = self.state()
+        self._store(presets)
+        self.reload(select=name)
+
+    def _delete_current(self) -> None:
+        data = self.combo.currentData()
+        if not data or data[0] != "user":
+            return
+        presets = self.user_presets()
+        presets.pop(data[1], None)
+        self._store(presets)
+        self.reload()
 
 
 class TaskThread(QThread):

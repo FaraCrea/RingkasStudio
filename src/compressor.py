@@ -31,9 +31,41 @@ from typing import Callable, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import watermark
-from app_paths import batch_output_name
+from app_paths import batch_output_name, render_name
 
 SUPPORTED_INPUT_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+
+
+def _register_extra_formats() -> set[str]:
+    """iPhone photos (HEIC/HEIF) and AVIF. HEIC needs the small optional
+    pillow-heif package; AVIF is built into recent Pillow. Whatever is
+    missing is simply not offered, so the app never breaks over it."""
+    extra: set[str] = set()
+    try:
+        import pillow_heif  # noqa: PLC0415 - optional dependency
+
+        pillow_heif.register_heif_opener()
+        extra |= {".heic", ".heif"}
+    except Exception:  # noqa: BLE001 - not installed / failed to load
+        pass
+    try:
+        from PIL import features  # noqa: PLC0415
+
+        if features.check("avif"):
+            extra.add(".avif")
+    except Exception:  # noqa: BLE001
+        pass
+    return extra
+
+
+# Updated in place: every module that imported this set sees the new formats.
+SUPPORTED_INPUT_EXTS |= _register_extra_formats()
+PHONE_PHOTO_EXTS = {".heic", ".heif", ".avif"}
+
+
+def image_file_filter(label: str = "Gambar") -> str:
+    """File-dialog filter listing every image type this install can open."""
+    return f"{label} (" + " ".join(f"*{e}" for e in sorted(SUPPORTED_INPUT_EXTS)) + ")"
 OUTPUT_FORMATS = ["JPEG", "WEBP", "PNG"]
 RECOMMENDED_QUALITY = 82
 
@@ -187,6 +219,8 @@ def resolve_output_format(opts: CompressOptions, input_path: str) -> str:
         return "JPEG"
     if ext == ".webp":
         return "WEBP"
+    if ext in PHONE_PHOTO_EXTS:
+        return "JPEG"  # phone photos: JPEG opens everywhere and stays small
     return "PNG"
 
 
@@ -353,6 +387,7 @@ def compress_one(
     opts: CompressOptions,
     overwrite_suffix: str = "_compressed",
     taken: Optional[set] = None,
+    out_base: Optional[str] = None,
 ) -> CompressResult:
     try:
         original_bytes = os.path.getsize(input_path)
@@ -360,7 +395,9 @@ def compress_one(
         fmt = resolve_output_format(opts, input_path)
         ext = {"JPEG": ".jpg", "WEBP": ".webp", "PNG": ".png"}[fmt]
 
-        base = os.path.splitext(os.path.basename(input_path))[0]
+        base = out_base or os.path.splitext(os.path.basename(input_path))[0]
+        if out_base:
+            overwrite_suffix = ""
         out_name = batch_output_name(base, overwrite_suffix, ext, taken if taken is not None else set())
         output_path = os.path.join(output_dir, out_name)
 
@@ -411,6 +448,7 @@ def compress_batch(
     opts: CompressOptions,
     progress_cb: Optional[Callable[[int, int, CompressResult], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    name_pattern: str = "",
 ) -> list[CompressResult]:
     results = []
     total = len(input_paths)
@@ -418,7 +456,9 @@ def compress_batch(
     for i, path in enumerate(input_paths, start=1):
         if should_stop and should_stop():
             break
-        result = compress_one(path, output_dir, opts, taken=taken)
+        out_base = render_name(name_pattern, os.path.splitext(os.path.basename(path))[0], i, total) \
+            if name_pattern.strip() else None
+        result = compress_one(path, output_dir, opts, taken=taken, out_base=out_base)
         results.append(result)
         if progress_cb:
             progress_cb(i, total, result)

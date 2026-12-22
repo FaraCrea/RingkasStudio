@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 import pdf_editor as pe
 import watermark as wm
 from dialogs import FormDialog
+from style import tc
 from ui_common import WrapLabel, flow_row
 
 PX_PER_PT_100 = 96 / 72  # what "100%" means: true size on a 96-dpi screen
@@ -82,7 +83,7 @@ class PdfView(QGraphicsView):
         super().__init__(scene, parent)
         self.setAcceptDrops(True)
         self.setRenderHint(QPainter.Antialiasing, False)
-        self.setBackgroundBrush(QBrush(QColor("#0e1014")))
+        self.setBackgroundBrush(QBrush(QColor(tc("#0e1014"))))
         self.setFrameShape(QFrame.NoFrame)
         self.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.single_mode = True
@@ -100,13 +101,13 @@ class PdfView(QGraphicsView):
         if r.width() < 120 or r.height() < 120:
             p.end()
             return
-        p.setPen(QPen(QColor("#3a404d"), 1.6, Qt.DashLine))
+        p.setPen(QPen(QColor(tc("#3a404d")), 1.6, Qt.DashLine))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(r, 14, 14)
         f = QFont(self.font())
         f.setPointSize(30)
         p.setFont(f)
-        p.setPen(QColor("#e9ebf1"))
+        p.setPen(QColor(tc("#e9ebf1")))
         cy = r.center().y()
         p.drawText(QRect(r.left(), cy - 70, r.width(), 50), Qt.AlignCenter, "\U0001F4C4")
         f.setPointSize(13)
@@ -116,7 +117,7 @@ class PdfView(QGraphicsView):
         f.setPointSize(10)
         f.setBold(False)
         p.setFont(f)
-        p.setPen(QColor("#8a92a2"))
+        p.setPen(QColor(tc("#8a92a2")))
         p.drawText(QRect(r.left(), cy + 22, r.width(), 24), Qt.AlignCenter,
                    "atau klik tombol Buka (Ctrl+O) untuk membaca dan mengedit")
         p.end()

@@ -1,4 +1,5 @@
-Pillow>=11.0
+Pillow>=11.3        # 11.3+ wheels can open AVIF
+pillow-heif>=0.18   # foto iPhone (HEIC); opsional, aplikasi tetap jalan tanpanya
 PySide6>=6.7
 PyMuPDF>=1.24
 numpy>=1.26

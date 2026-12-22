@@ -33,7 +33,7 @@ import tempfile
 
 import app_paths
 import watermark
-from app_paths import batch_output_name
+from app_paths import batch_output_name, render_name
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -585,6 +585,7 @@ def compress_one(
     progress_cb: Optional[Callable[[float], None]] = None,
     overwrite_suffix: str = "_compressed",
     taken: Optional[set] = None,
+    out_base: Optional[str] = None,
 ) -> VideoCompressResult:
     output_path = ""
     try:
@@ -592,7 +593,9 @@ def compress_one(
         info = probe_video(input_path)
         profile = OUTPUT_PROFILES[opts.output_format]
 
-        base = os.path.splitext(os.path.basename(input_path))[0]
+        base = out_base or os.path.splitext(os.path.basename(input_path))[0]
+        if out_base:
+            overwrite_suffix = ""
         out_name = batch_output_name(base, overwrite_suffix, profile["ext"], taken if taken is not None else set())
         output_path = os.path.join(output_dir, out_name)
         os.makedirs(output_dir, exist_ok=True)
@@ -665,6 +668,7 @@ def compress_batch(
     opts: VideoCompressOptions,
     file_progress_cb: Optional[Callable[[int, int, float, Optional[VideoCompressResult]], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    name_pattern: str = "",
 ) -> list[VideoCompressResult]:
     results = []
     total = len(input_paths)
@@ -679,7 +683,9 @@ def compress_batch(
             if file_progress_cb:
                 file_progress_cb(_i, total, pct, None)
 
-        result = compress_one(path, output_dir, opts, progress_cb=per_file_pct, taken=taken)
+        out_base = render_name(name_pattern, os.path.splitext(os.path.basename(path))[0], i, total) \
+            if name_pattern.strip() else None
+        result = compress_one(path, output_dir, opts, progress_cb=per_file_pct, taken=taken, out_base=out_base)
         results.append(result)
         if file_progress_cb:
             file_progress_cb(i, total, 100.0, result)
