@@ -111,6 +111,8 @@ SPEED_NORMAL_INDEX = next(i for i, (_label, mult) in enumerate(SPEED_PRESETS) if
 
 from update_ui import UpdateDialog, silent_startup_check  # noqa: E402
 from ui_common import (  # noqa: E402 - shared helpers live in ui_common.py
+    move_rows,
+    refill_list,
     video_preview_stack,
     DropListWidget,
     TaskThread,
@@ -135,12 +137,18 @@ class CompressWorker(QThread):
         self.paths = paths
         self.output_dir = output_dir
         self.opts = opts
+        self._stop = False
+
+    def cancel(self):
+        """Stops after the current file (video: stops FFmpeg immediately)."""
+        self._stop = True
 
     def run(self):
         def cb(i, total, result):
             self.progress.emit(i, total, result)
 
-        results = compress_batch(self.paths, self.output_dir, self.opts, progress_cb=cb)
+        results = compress_batch(self.paths, self.output_dir, self.opts, progress_cb=cb,
+                                  should_stop=lambda: self._stop)
         self.finished_all.emit(results)
 
 
@@ -153,12 +161,18 @@ class VideoCompressWorker(QThread):
         self.paths = paths
         self.output_dir = output_dir
         self.opts = opts
+        self._stop = False
+
+    def cancel(self):
+        """Stops after the current file (video: stops FFmpeg immediately)."""
+        self._stop = True
 
     def run(self):
         def cb(i, total, pct, result):
             self.file_progress.emit(i, total, pct, result)
 
-        results = compress_video_batch(self.paths, self.output_dir, self.opts, file_progress_cb=cb)
+        results = compress_video_batch(self.paths, self.output_dir, self.opts, file_progress_cb=cb,
+                                  should_stop=lambda: self._stop)
         self.finished_all.emit(results)
 
 
@@ -195,12 +209,18 @@ class PdfCompressWorker(QThread):
         self.paths = paths
         self.output_dir = output_dir
         self.opts = opts
+        self._stop = False
+
+    def cancel(self):
+        """Stops after the current file (video: stops FFmpeg immediately)."""
+        self._stop = True
 
     def run(self):
         def cb(i, total, result):
             self.progress.emit(i, total, result)
 
-        results = pdfc.compress_batch(self.paths, self.output_dir, self.opts, progress_cb=cb)
+        results = pdfc.compress_batch(self.paths, self.output_dir, self.opts, progress_cb=cb,
+                                  should_stop=lambda: self._stop)
         self.finished_all.emit(results)
 
 
@@ -255,6 +275,15 @@ class PageGrid(QListWidget):
             p.drawText(self.viewport().rect(), Qt.AlignCenter,
                        "📄\n\nSeret & lepas file PDF ke sini\natau klik 'Buka PDF'")
             p.end()
+
+
+def _suggest_name(source: str | None, suffix: str, ext: str = ".pdf") -> str:
+    """Pre-filled name for a Save dialog: next to the source file, with a
+    clear suffix (foto_terkunci.pdf), so the user only has to press Simpan."""
+    if not source:
+        return ""
+    base = os.path.splitext(os.path.basename(source))[0]
+    return os.path.join(os.path.dirname(source), f"{base}{suffix}{ext}")
 
 
 class _DropPage(QWidget):
@@ -365,10 +394,10 @@ class MainWindow(QMainWindow):
         self.resize(1340, 900)
         # Sidebar (232px) + the widest tab content need room; below this the
         # right-hand settings panels start getting cramped/clipped.
-        self.setMinimumSize(1120, 700)
+        self.setMinimumSize(1024, 620)  # fits 1280x720 screens (e.g. 1080p at 150% scaling)
 
         self.input_paths: list[str] = []
-        self.output_dir: str = os.path.join(os.path.expanduser("~"), "Pictures", "FotoCompres_Output")
+        self.output_dir: str = os.path.join(os.path.expanduser("~"), "Pictures", "RingkasStudio_Output")
         self.worker: CompressWorker | None = None
 
         # Cache of the last prepared (loaded + resized) reference image, so
@@ -381,7 +410,7 @@ class MainWindow(QMainWindow):
         self._estimate_timer.timeout.connect(self._recompute_estimate)
 
         self.video_input_paths: list[str] = []
-        self.video_output_dir: str = os.path.join(os.path.expanduser("~"), "Videos", "FotoCompres_Output")
+        self.video_output_dir: str = os.path.join(os.path.expanduser("~"), "Videos", "RingkasStudio_Output")
         self.video_worker: VideoCompressWorker | None = None
         self._video_info_timer = QTimer(self)
         self._video_info_timer.setSingleShot(True)
@@ -393,7 +422,7 @@ class MainWindow(QMainWindow):
         self._updating_speed_ui = False
 
         self.pdf_input_paths: list[str] = []
-        self.pdf_output_dir: str = os.path.join(os.path.expanduser("~"), "Documents", "FotoCompres_Output")
+        self.pdf_output_dir: str = os.path.join(os.path.expanduser("~"), "Documents", "RingkasStudio_Output")
         self.pdf_worker: PdfCompressWorker | None = None
         self._pdf_estimate_timer = QTimer(self)
         self._pdf_estimate_timer.setSingleShot(True)
@@ -454,16 +483,16 @@ class MainWindow(QMainWindow):
                 self._build_pages_subtab())),
             ("merge", self._wrap_page(
                 "tools", "🔗", "Gabung PDF", "Satukan beberapa PDF jadi satu, urutan bebas diatur.",
-                self._build_merge_subtab())),
+                self._build_merge_subtab(), scroll=True)),
             ("split", self._wrap_page(
                 "tools", "✂️", "Pisah PDF", "Pecah PDF per halaman atau per range halaman.",
-                self._build_split_subtab())),
+                self._build_split_subtab(), scroll=True)),
             ("imgpdf", self._wrap_page(
                 "tools", "🖼️", "Gambar ↔ PDF", "Jadikan banyak gambar satu PDF, atau ekspor halaman PDF jadi gambar.",
-                self._build_convert_subtab())),
+                self._build_convert_subtab(), scroll=True)),
             ("password", self._wrap_page(
                 "tools", "🔒", "Password PDF", "Kunci PDF dengan password atau buka kunci PDF yang sudah ada.",
-                self._build_password_subtab())),
+                self._build_password_subtab(), scroll=True)),
             ("photoedit", self._wrap_page(
                 "foto", "🎨", "Editor Foto",
                 "Atur cahaya & warna, filter, potong, teks, stiker, hapus background — semua offline.",
@@ -484,6 +513,10 @@ class MainWindow(QMainWindow):
         for key, widget in pages:
             self._pages[key] = self.stack.addWidget(widget)
         self._goto("home")
+        self._apply_default_tooltips()
+        for key, tip in self._NAV_TIPS.items():
+            if key in self._nav_buttons:
+                self._nav_buttons[key].setToolTip(tip)
         self._restore_window_state()
 
     # -- shell pieces: sidebar / page wrapper / home --
@@ -560,7 +593,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(btn_up)
         return bar
 
-    def _wrap_page(self, area: str, icon: str, title: str, subtitle: str, body: QWidget) -> QWidget:
+    def _wrap_page(self, area: str, icon: str, title: str, subtitle: str, body: QWidget,
+                   scroll: bool = False) -> QWidget:
         """Gives every tool page the same header (accent-tinted icon chip,
         big title, one-line subtitle) and re-tints the whole page via the
         area's accent stylesheet."""
@@ -592,6 +626,15 @@ class MainWindow(QMainWindow):
         body_layout = body.layout()
         if body_layout is not None:
             body_layout.setContentsMargins(30, 18, 30, 22)  # line up with the header's edge
+        if scroll:
+            # Form-like pages scroll on small screens (1366x768, 150% scaling)
+            # instead of squeezing their lists until buttons overlap them.
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QFrame.NoFrame)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            sc.setWidget(body)
+            body = sc
         lay.addWidget(body, 1)
         return page
 
@@ -695,6 +738,25 @@ class MainWindow(QMainWindow):
         out.addWidget(scroll)
         return page
 
+    @staticmethod
+    def _saved_item(result) -> QTableWidgetItem:
+        """'Hemat' cell in plain words: % saved, 'sudah paling kecil' when the
+        original was kept, or a red warning when the file got bigger."""
+        if getattr(result, "kept_original", False):
+            item = QTableWidgetItem("0% (file asli sudah paling kecil)")
+            item.setToolTip("Hasil kompres malah lebih besar, jadi file asli yang disimpan "
+                            "(metadata tetap dihapus kalau opsinya aktif).")
+            item.setForeground(QColor("#8a92a2"))
+        elif result.saved_percent >= 0:
+            item = QTableWidgetItem(f"{result.saved_percent:.1f}%")
+            item.setForeground(QColor("#5ec26a"))
+        else:
+            item = QTableWidgetItem(f"+{abs(result.saved_percent):.1f}% (lebih besar)")
+            item.setToolTip("Hasil lebih besar karena ada perubahan yang diminta (resize, watermark, "
+                            "ganti format, dll) atau file asli sudah sangat efisien.")
+            item.setForeground(QColor(WARN))
+        return item
+
     # ------------------------------------------------------- action bar ----
     def _make_action_bar(self, list_widget, run_btn, progress_bar, noun: str, out_dir_fn) -> QFrame:
         """Sticky bottom bar for the Kompres pages: file summary on the left,
@@ -755,10 +817,13 @@ class MainWindow(QMainWindow):
         v.addWidget(bar)
         return holder
 
-    def _action_done(self, bar: QFrame, ok: int, total: int, before: int, after: int) -> None:
+    def _action_done(self, bar: QFrame, ok: int, total: int, before: int, after: int,
+                     cancelled: bool = False) -> None:
         """Leaves a clear result in the bar (the status bar message fades after
         a few seconds) and scrolls the results table into view."""
-        if total and before:
+        if cancelled:
+            bar.info.setText(f"Dibatalkan  ·  {ok} file sudah selesai dan tersimpan")
+        elif total and before:
             saved = (1 - after / before) * 100
             word = "hemat" if saved >= 0 else "lebih besar"
             bar.info.setText(f"✓ Selesai {ok}/{total}  ·  {word} {abs(saved):.0f}%  "
@@ -786,13 +851,14 @@ class MainWindow(QMainWindow):
         left_box = QGroupBox("File Foto")
         left_box.setLayout(left)
 
-        hint = QLabel("Drag & drop file/folder ke sini, atau pilih banyak file sekaligus.")
+        hint = QLabel("Seret file atau folder ke daftar di bawah, atau klik Tambah File.")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
         left.addWidget(hint)
 
         self.list_widget = DropListWidget(SUPPORTED_INPUT_EXTS)
         self.list_widget.filesDropped.connect(self.add_files)
+        self.list_widget.set_remove_action(self.remove_selected)
         self.list_widget.set_empty_state("Seret foto atau folder ke sini", "atau klik di sini untuk memilih foto",
                                          lambda: self.pick_files(), "\U0001F5BC")
         self.list_widget.itemSelectionChanged.connect(self._schedule_estimate)
@@ -1014,6 +1080,11 @@ class MainWindow(QMainWindow):
         self.strip_meta_checkbox.setChecked(True)
         self.strip_meta_checkbox.toggled.connect(self._schedule_estimate)
         right.addWidget(self.strip_meta_checkbox)
+        self.keep_orig_checkbox = QCheckBox("Kalau hasil lebih besar, simpan file asli saja")
+        self.keep_orig_checkbox.setChecked(True)
+        self.keep_orig_checkbox.setToolTip("Berlaku bila format sama dan tanpa resize/watermark. "
+                                           "Folder hasil tidak akan berisi file yang lebih besar.")
+        right.addWidget(self.keep_orig_checkbox)
 
         self.run_btn = QPushButton("Kompres Semua Foto")
         self.run_btn.setProperty("role", "primary")
@@ -1023,7 +1094,7 @@ class MainWindow(QMainWindow):
 
         self.results_table = QTableWidget(0, 5)
         self.results_table.setHorizontalHeaderLabels(
-            ["File", "Ukuran Asli", "Ukuran Baru", "Hemat", "Q/Colors"]
+            ["File", "Ukuran Asli", "Ukuran Baru", "Hemat", "Kualitas"]
         )
         self.results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.results_table.verticalHeader().setVisible(False)
@@ -1112,22 +1183,123 @@ class MainWindow(QMainWindow):
                     t.terminate()
                     t.wait(1000)
         self.pdf_editor._cleanup_tmp()
-        try:
-            from PySide6.QtCore import QSettings
-            QSettings("FaraCrea", "RingkasStudio").setValue("window/geometry", self.saveGeometry())
-        except Exception:  # noqa: BLE001 - remembering size is a nicety, never block closing
-            pass
+        self._save_window_state()
         super().closeEvent(event)
 
+    # Short plain-language hints for every button a first-time user may not
+    # understand. Matched by label prefix; a button that already has its own
+    # tooltip keeps it.
+    _TOOLTIPS = {
+        "Tambah File": "Pilih file dari komputer (bisa banyak sekaligus)",
+        "Tambah Gambar": "Pilih gambar yang mau dijadikan PDF",
+        "Hapus Terpilih": "Buang file yang dipilih dari daftar (file aslinya tidak dihapus). Tombol Delete juga bisa",
+        "Bersihkan": "Kosongkan daftar (file aslinya tidak dihapus)",
+        "Pilih...": "Pilih folder tempat hasil disimpan",
+        "Buka Folder": "Buka folder hasil di File Explorer",
+        "Pilih PNG": "Pilih logo PNG untuk watermark",
+        "Kompres Semua": "Mulai kompres semua file di daftar",
+        "Putar": "Putar atau jeda preview",
+        "Naik": "Pindahkan file terpilih ke atas (urutan daftar = urutan hasil)",
+        "Turun": "Pindahkan file terpilih ke bawah (urutan daftar = urutan hasil)",
+        "Gabung Jadi Satu": "Gabungkan semua PDF di daftar sesuai urutan",
+        "Pilih PDF": "Pilih file PDF",
+        "Pisah": "Pecah PDF sesuai pilihan di atas",
+        "Jadikan Satu PDF": "Gabungkan semua gambar di daftar jadi satu PDF",
+        "Jadikan Gambar": "Simpan tiap halaman PDF jadi file gambar",
+        "Kunci PDF": "Simpan salinan PDF yang dilindungi password",
+        "Buka Kunci": "Simpan salinan PDF tanpa password (perlu password lamanya)",
+        "📂  Buka PDF": "Buka PDF untuk diatur halamannya",
+        "💾  Simpan Sebagai": "Simpan hasil sebagai PDF baru (file asli tidak diubah)",
+        "▶  Mulai Konversi": "Mulai konversi semua file di daftar",
+        "Aktifkan Watermark": "Tempel teks atau logo di setiap hasil",
+        "Hapus metadata": "Menghapus info tersembunyi seperti lokasi GPS, merek kamera, dan nama penulis",
+        "Slider Kualitas": "Atur kualitas sendiri: makin tinggi makin tajam, tapi file makin besar",
+        "Target Ukuran File": "Tulis ukuran yang diinginkan (KB), aplikasi mencari kualitas terbaik yang muat",
+        "Batasi FPS": "Turunkan jumlah gambar per detik supaya file lebih kecil (30 sudah mulus)",
+        "Batasi sisi terpanjang": "Kecilkan gambar besar di dalam PDF (biasanya penghemat terbesar)",
+        "Pertahankan Audio": "Suara video tetap ada",
+        "Mute": "Hapus suara dari video",
+        "Tiap halaman": "Setiap halaman disimpan jadi satu file PDF",
+        "Berdasarkan range": "Contoh: 1-3,4-10,15 menghasilkan 3 file",
+        "Mode cepat": "Memotong tanpa memproses ulang: instan, tapi titik potong bisa meleset 1-2 detik",
+    }
+
+    _NAV_TIPS = {
+        "foto": "Kecilkan banyak foto sekaligus (JPEG, WebP, PNG), resize untuk medsos, watermark",
+        "video": "Kecilkan video untuk WA/IG: kualitas, resolusi, kecepatan, audio, watermark",
+        "pdf": "Kecilkan PDF hasil scan atau berisi foto",
+        "photoedit": "Atur warna, filter, potong, teks, stiker, hapus background",
+        "videotools": "Potong, gabung, rasio, musik, GIF, subtitle otomatis, stabilizer",
+        "pdfedit": "Baca, stabilo, catatan, tanda tangan, sensor, watermark PDF",
+        "pages": "Putar, hapus, dan urutkan ulang halaman PDF",
+        "merge": "Satukan banyak PDF jadi satu",
+        "split": "Pecah PDF per halaman atau per rentang",
+        "imgpdf": "Foto jadi PDF, atau halaman PDF jadi gambar",
+        "password": "Kunci PDF dengan password, atau buka kuncinya",
+        "convert": "PDF ke Word/Excel/PowerPoint dan sebaliknya, OCR dokumen scan",
+        "home": "Halaman awal: pilih alat atau seret file ke sini",
+    }
+
+    def _apply_default_tooltips(self) -> None:
+        from PySide6.QtWidgets import QAbstractButton
+        for b in self.findChildren(QAbstractButton):
+            if b.toolTip():
+                continue
+            text = b.text().replace("&&", "&").strip()
+            for prefix, tip in self._TOOLTIPS.items():
+                if text.startswith(prefix):
+                    b.setToolTip(tip)
+                    break
+
     def _restore_window_state(self) -> None:
-        """Opens at the size/position the user left it (a tiny registry value)."""
+        """Opens at the size/position the user left it and with the output
+        folders they chose last time (a few tiny registry values)."""
         try:
             from PySide6.QtCore import QSettings
-            geo = QSettings("FaraCrea", "RingkasStudio").value("window/geometry")
+            st = QSettings("FaraCrea", "RingkasStudio")
+            geo = st.value("window/geometry")
             if geo:
                 self.restoreGeometry(geo)
+            for attr, label in (("output_dir", "output_label"), ("video_output_dir", "video_output_label"),
+                                ("pdf_output_dir", "pdf_output_label")):
+                d = st.value(f"out/{attr}")
+                if d and os.path.isdir(d):
+                    setattr(self, attr, d)
+                    getattr(self, label).setText(d)
+            for label in ("split_output_label", "pdf2img_output_label"):
+                d = st.value(f"out/{label}")
+                if d and os.path.isdir(d):
+                    getattr(self, label).setText(d)
+            d = st.value("out/convert")
+            if d and os.path.isdir(d):
+                self.convert_page.outdir = d
+                self.convert_page.out_label.setText(d)
+        except Exception:  # noqa: BLE001 - a nicety, never block startup
+            pass
+
+    def _save_window_state(self) -> None:
+        try:
+            from PySide6.QtCore import QSettings
+            st = QSettings("FaraCrea", "RingkasStudio")
+            st.setValue("window/geometry", self.saveGeometry())
+            for attr in ("output_dir", "video_output_dir", "pdf_output_dir"):
+                st.setValue(f"out/{attr}", getattr(self, attr))
+            for label in ("split_output_label", "pdf2img_output_label"):
+                st.setValue(f"out/{label}", getattr(self, label).text())
+            st.setValue("out/convert", self.convert_page.outdir)
         except Exception:  # noqa: BLE001
             pass
+
+    def _done_offer_open(self, title: str, message: str, path: str) -> None:
+        """Clear finish message (a status-bar line is easy to miss) with a
+        one-click way to see the result in File Explorer."""
+        self.statusBar().showMessage(f"{title}. {message.splitlines()[-1] if message else ''}", 8000)
+        if os.name != "nt":
+            return  # File Explorer is Windows-only; the status line is enough elsewhere
+        r = QMessageBox.question(self, title, f"{message}\n\nBuka lokasinya sekarang?",
+                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if r == QMessageBox.Yes:
+            open_in_explorer(path)
 
     def _open_dir(self, path: str):
         os.makedirs(path, exist_ok=True)
@@ -1196,7 +1368,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(pos_combo, 0, 1)
         setattr(self, f"{prefix}watermark_position_combo", pos_combo)
 
-        opacity_caption = QLabel("Opacity:")
+        opacity_caption = QLabel("Kepekatan:")
         opacity_slider = QSlider(Qt.Horizontal)
         opacity_slider.setRange(0, 100)
         opacity_slider.setValue(70)
@@ -1322,6 +1494,7 @@ class MainWindow(QMainWindow):
             scale_percent=self.scale_spin.value(),
             preset_size=preset_size,
             strip_metadata=self.strip_meta_checkbox.isChecked(),
+            keep_original_if_larger=self.keep_orig_checkbox.isChecked(),
             **self._read_watermark_opts(""),
         )
 
@@ -1432,6 +1605,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Belum ada file", "Tambahkan minimal satu foto dulu.")
             return
         if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.run_btn.setEnabled(False)
+            self.run_btn.setText("Membatalkan...")
             return
 
         os.makedirs(self.output_dir, exist_ok=True)
@@ -1440,8 +1616,8 @@ class MainWindow(QMainWindow):
         self.results_table.setRowCount(0)
         self.progress_bar.setMaximum(len(self.input_paths))
         self.progress_bar.setValue(0)
-        self.run_btn.setEnabled(False)
-        self.run_btn.setText("Memproses...")
+        self.run_btn.setText("Batalkan")
+        self.run_btn.setToolTip("Hentikan proses (file yang sudah selesai tetap disimpan)")
 
         self.worker = CompressWorker(list(self.input_paths), self.output_dir, opts)
         self.worker.progress.connect(self.on_progress)
@@ -1469,17 +1645,13 @@ class MainWindow(QMainWindow):
         self.results_table.setItem(row, 1, QTableWidgetItem(human_size(result.original_bytes)))
         self.results_table.setItem(row, 2, QTableWidgetItem(human_size(result.output_bytes)))
 
-        if result.saved_percent >= 0:
-            hemat_item = QTableWidgetItem(f"{result.saved_percent:.1f}%")
-        else:
-            hemat_item = QTableWidgetItem(f"+{abs(result.saved_percent):.1f}% (lebih besar)")
-            hemat_item.setForeground(QColor(WARN))
-        self.results_table.setItem(row, 3, hemat_item)
+        self.results_table.setItem(row, 3, self._saved_item(result))
         self.results_table.setItem(row, 4, QTableWidgetItem(str(result.quality_used)))
 
     def on_finished(self, results: list[CompressResult]):
         self.run_btn.setEnabled(True)
         self.run_btn.setText("Kompres Semua Foto")
+        self.run_btn.setToolTip("Mulai kompres semua file di daftar")
         ok = [r for r in results if not r.error]
         total_before = sum(r.original_bytes for r in ok)
         total_after = sum(r.output_bytes for r in ok)
@@ -1489,7 +1661,8 @@ class MainWindow(QMainWindow):
             f"Total hemat: {saved:.1f}% ({human_size(total_before)} -> {human_size(total_after)})",
             8000,
         )
-        self._action_done(self.photo_bar, len(ok), len(results), total_before, total_after)
+        self._action_done(self.photo_bar, len(ok), len(results), total_before, total_after,
+                          cancelled=getattr(self.worker, "_stop", False))
 
 
     # ------------------------------------------------------------- video ----
@@ -1512,13 +1685,14 @@ class MainWindow(QMainWindow):
         left_box = QGroupBox("File Video")
         left_box.setLayout(left)
 
-        hint = QLabel("Drag & drop file/folder ke sini, atau pilih banyak file sekaligus.")
+        hint = QLabel("Seret file atau folder ke daftar di bawah, atau klik Tambah File.")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
         left.addWidget(hint)
 
         self.video_list_widget = DropListWidget(VIDEO_SUPPORTED_EXTS)
         self.video_list_widget.filesDropped.connect(self.add_video_files)
+        self.video_list_widget.set_remove_action(self.remove_video_selected)
         self.video_list_widget.set_empty_state("Seret video ke sini", "atau klik di sini untuk memilih video",
                                                lambda: self.pick_video_files(), "\U0001F3AC")
         self.video_list_widget.itemSelectionChanged.connect(self._schedule_video_info)
@@ -1625,7 +1799,7 @@ class MainWindow(QMainWindow):
         settings_layout.addWidget(mode_caption)
 
         self.video_mode_group = QButtonGroup(self)
-        self.video_quality_radio = QRadioButton("Slider Kualitas (CRF)")
+        self.video_quality_radio = QRadioButton("Slider Kualitas")
         self.video_target_radio = QRadioButton("Target Ukuran File")
         self.video_quality_radio.setChecked(True)
         self.video_mode_group.addButton(self.video_quality_radio)
@@ -1794,6 +1968,12 @@ class MainWindow(QMainWindow):
         self.video_strip_meta_checkbox = QCheckBox("Hapus metadata (disarankan, hemat ukuran)")
         self.video_strip_meta_checkbox.setChecked(True)
         right.addWidget(self.video_strip_meta_checkbox)
+        self.video_keep_orig_checkbox = QCheckBox("Kalau hasil lebih besar, simpan video asli saja")
+        self.video_keep_orig_checkbox.setChecked(True)
+        self.video_keep_orig_checkbox.setToolTip(
+            "Berlaku bila format sama dan tanpa resize, FPS, kecepatan, mute, atau watermark. "
+            "Gambar dan suara tidak diubah; metadata tetap dihapus kalau opsinya aktif.")
+        right.addWidget(self.video_keep_orig_checkbox)
 
         self.video_run_btn = QPushButton("Kompres Semua Video")
         self.video_run_btn.setProperty("role", "primary")
@@ -1803,7 +1983,7 @@ class MainWindow(QMainWindow):
 
         self.video_results_table = QTableWidget(0, 5)
         self.video_results_table.setHorizontalHeaderLabels(
-            ["File", "Ukuran Asli", "Ukuran Baru", "Hemat", "CRF/Bitrate"]
+            ["File", "Ukuran Asli", "Ukuran Baru", "Hemat", "Pengaturan"]
         )
         self.video_results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.video_results_table.verticalHeader().setVisible(False)
@@ -1980,6 +2160,7 @@ class MainWindow(QMainWindow):
             speed=self._video_speed,
             mute=self.video_audio_mute_radio.isChecked(),
             strip_metadata=self.video_strip_meta_checkbox.isChecked(),
+            keep_original_if_larger=self.video_keep_orig_checkbox.isChecked(),
             **self._read_watermark_opts("video_"),
         )
 
@@ -2108,6 +2289,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Belum ada file", "Tambahkan minimal satu video dulu.")
             return
         if self.video_worker and self.video_worker.isRunning():
+            self.video_worker.cancel()
+            self.video_run_btn.setEnabled(False)
+            self.video_run_btn.setText("Membatalkan...")
             return
 
         try:
@@ -2123,8 +2307,8 @@ class MainWindow(QMainWindow):
         self.video_results_table.setRowCount(0)
         self.video_progress_bar.setMaximum(100)
         self.video_progress_bar.setValue(0)
-        self.video_run_btn.setEnabled(False)
-        self.video_run_btn.setText("Memproses...")
+        self.video_run_btn.setText("Batalkan")
+        self.video_run_btn.setToolTip("Hentikan proses (file yang sudah selesai tetap disimpan)")
 
         self.video_worker = VideoCompressWorker(list(self.video_input_paths), self.video_output_dir, opts)
         self.video_worker.file_progress.connect(self.on_video_file_progress)
@@ -2157,17 +2341,13 @@ class MainWindow(QMainWindow):
         self.video_results_table.setItem(row, 0, name_item)
         self.video_results_table.setItem(row, 1, QTableWidgetItem(human_size(result.original_bytes)))
         self.video_results_table.setItem(row, 2, QTableWidgetItem(human_size(result.output_bytes)))
-        if result.saved_percent >= 0:
-            hemat_item = QTableWidgetItem(f"{result.saved_percent:.1f}%")
-        else:
-            hemat_item = QTableWidgetItem(f"+{abs(result.saved_percent):.1f}% (lebih besar)")
-            hemat_item.setForeground(QColor(WARN))
-        self.video_results_table.setItem(row, 3, hemat_item)
+        self.video_results_table.setItem(row, 3, self._saved_item(result))
         self.video_results_table.setItem(row, 4, QTableWidgetItem(result.crf_or_bitrate))
 
     def on_video_finished(self, results: list):
         self.video_run_btn.setEnabled(True)
         self.video_run_btn.setText("Kompres Semua Video")
+        self.video_run_btn.setToolTip("Mulai kompres semua file di daftar")
         self.video_progress_bar.setValue(100)
         ok = [r for r in results if not r.error]
         total_before = sum(r.original_bytes for r in ok)
@@ -2178,7 +2358,8 @@ class MainWindow(QMainWindow):
             f"Total hemat: {saved:.1f}% ({human_size(total_before)} -> {human_size(total_after)})",
             8000,
         )
-        self._action_done(self.video_bar, len(ok), len(results), total_before, total_after)
+        self._action_done(self.video_bar, len(ok), len(results), total_before, total_after,
+                          cancelled=getattr(self.video_worker, "_stop", False))
 
 
     # --------------------------------------------------------------- pdf ----
@@ -2194,13 +2375,14 @@ class MainWindow(QMainWindow):
         left_box = QGroupBox("File PDF")
         left_box.setLayout(left)
 
-        hint = QLabel("Drag & drop file/folder ke sini, atau pilih banyak file sekaligus.")
+        hint = QLabel("Seret file atau folder ke daftar di bawah, atau klik Tambah File.")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
         left.addWidget(hint)
 
         self.pdf_list_widget = DropListWidget(pdfc.SUPPORTED_INPUT_EXTS)
         self.pdf_list_widget.filesDropped.connect(self.add_pdf_files)
+        self.pdf_list_widget.set_remove_action(self.remove_pdf_selected)
         self.pdf_list_widget.set_empty_state("Seret file PDF ke sini", "atau klik di sini untuk memilih PDF",
                                              lambda: self.pick_pdf_files(), "\U0001F4C4")
         self.pdf_list_widget.itemSelectionChanged.connect(self._schedule_pdf_estimate)
@@ -2351,6 +2533,9 @@ class MainWindow(QMainWindow):
         self.pdf_strip_meta_checkbox.setChecked(True)
         self.pdf_strip_meta_checkbox.toggled.connect(self._schedule_pdf_estimate)
         right.addWidget(self.pdf_strip_meta_checkbox)
+        self.pdf_keep_orig_checkbox = QCheckBox("Kalau hasil lebih besar, simpan PDF asli saja")
+        self.pdf_keep_orig_checkbox.setChecked(True)
+        right.addWidget(self.pdf_keep_orig_checkbox)
 
         self.pdf_run_btn = QPushButton("Kompres Semua PDF")
         self.pdf_run_btn.setProperty("role", "primary")
@@ -2360,7 +2545,7 @@ class MainWindow(QMainWindow):
 
         self.pdf_results_table = QTableWidget(0, 5)
         self.pdf_results_table.setHorizontalHeaderLabels(
-            ["File", "Ukuran Asli", "Ukuran Baru", "Hemat", "Quality"]
+            ["File", "Ukuran Asli", "Ukuran Baru", "Hemat", "Kualitas"]
         )
         self.pdf_results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.pdf_results_table.verticalHeader().setVisible(False)
@@ -2437,6 +2622,7 @@ class MainWindow(QMainWindow):
             target_kb=self.pdf_target_spin.value(),
             max_image_dimension=self.pdf_max_dim_spin.value() if self.pdf_resize_checkbox.isChecked() else 0,
             strip_metadata=self.pdf_strip_meta_checkbox.isChecked(),
+            keep_original_if_larger=self.pdf_keep_orig_checkbox.isChecked(),
         )
 
     def _schedule_pdf_estimate(self, *_args):
@@ -2525,6 +2711,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Belum ada file", "Tambahkan minimal satu PDF dulu.")
             return
         if self.pdf_worker and self.pdf_worker.isRunning():
+            self.pdf_worker.cancel()
+            self.pdf_run_btn.setEnabled(False)
+            self.pdf_run_btn.setText("Membatalkan...")
             return
 
         os.makedirs(self.pdf_output_dir, exist_ok=True)
@@ -2533,8 +2722,8 @@ class MainWindow(QMainWindow):
         self.pdf_results_table.setRowCount(0)
         self.pdf_progress_bar.setMaximum(len(self.pdf_input_paths))
         self.pdf_progress_bar.setValue(0)
-        self.pdf_run_btn.setEnabled(False)
-        self.pdf_run_btn.setText("Memproses...")
+        self.pdf_run_btn.setText("Batalkan")
+        self.pdf_run_btn.setToolTip("Hentikan proses (file yang sudah selesai tetap disimpan)")
 
         self.pdf_worker = PdfCompressWorker(list(self.pdf_input_paths), self.pdf_output_dir, opts)
         self.pdf_worker.progress.connect(self.on_pdf_progress)
@@ -2561,17 +2750,13 @@ class MainWindow(QMainWindow):
         self.pdf_results_table.setItem(row, 0, name_item)
         self.pdf_results_table.setItem(row, 1, QTableWidgetItem(human_size(result.original_bytes)))
         self.pdf_results_table.setItem(row, 2, QTableWidgetItem(human_size(result.output_bytes)))
-        if result.saved_percent >= 0:
-            hemat_item = QTableWidgetItem(f"{result.saved_percent:.1f}%")
-        else:
-            hemat_item = QTableWidgetItem(f"+{abs(result.saved_percent):.1f}% (lebih besar)")
-            hemat_item.setForeground(QColor(WARN))
-        self.pdf_results_table.setItem(row, 3, hemat_item)
+        self.pdf_results_table.setItem(row, 3, self._saved_item(result))
         self.pdf_results_table.setItem(row, 4, QTableWidgetItem(str(result.quality_used)))
 
     def on_pdf_finished(self, results: list):
         self.pdf_run_btn.setEnabled(True)
         self.pdf_run_btn.setText("Kompres Semua PDF")
+        self.pdf_run_btn.setToolTip("Mulai kompres semua file di daftar")
         ok = [r for r in results if not r.error]
         total_before = sum(r.original_bytes for r in ok)
         total_after = sum(r.output_bytes for r in ok)
@@ -2581,7 +2766,8 @@ class MainWindow(QMainWindow):
             f"Total hemat: {saved:.1f}% ({human_size(total_before)} -> {human_size(total_after)})",
             8000,
         )
-        self._action_done(self.pdf_bar, len(ok), len(results), total_before, total_after)
+        self._action_done(self.pdf_bar, len(ok), len(results), total_before, total_after,
+                          cancelled=getattr(self.pdf_worker, "_stop", False))
 
 
     # --------------------------------------------------------- pdf tools ----
@@ -2897,7 +3083,8 @@ class MainWindow(QMainWindow):
         if not pages:
             QMessageBox.information(self, "Pilih halaman", "Pilih dulu halaman yang mau diekstrak.")
             return
-        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan Halaman Terpilih", "", "PDF (*.pdf)")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Simpan Halaman Terpilih", _suggest_name(self.pdftools_source_path, "_halaman"), "PDF (*.pdf)")
         if not out_path:
             return
         if os.path.normcase(os.path.abspath(out_path)) == os.path.normcase(os.path.abspath(self.pdftools_source_path)):
@@ -2918,7 +3105,8 @@ class MainWindow(QMainWindow):
         if not order:
             QMessageBox.warning(self, "Halaman kosong", "Semua halaman terhapus — tidak ada yang bisa disimpan.")
             return
-        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan Sebagai", "", "PDF (*.pdf)")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Simpan Sebagai", _suggest_name(self.pdftools_source_path, "_diatur"), "PDF (*.pdf)")
         if not out_path:
             return
         if os.path.normcase(os.path.abspath(out_path)) == os.path.normcase(os.path.abspath(self.pdftools_source_path)):
@@ -2929,7 +3117,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal menyimpan", str(e))
             return
-        self.statusBar().showMessage(f"Tersimpan: {out_path}", 6000)
+        self._done_offer_open("PDF sudah disimpan", f"Tersimpan sebagai:\n{out_path}", out_path)
 
     # -- Gabung PDF --
     def _build_merge_subtab(self) -> QWidget:
@@ -2938,12 +3126,14 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(10)
 
-        hint = QLabel("Urutan di daftar = urutan gabung. Drag & drop atau pakai tombol Naik/Turun.")
+        hint = QLabel("Urutan di daftar = urutan gabung. Geser baris dengan mouse, atau pakai tombol Naik/Turun.")
         hint.setProperty("role", "muted")
         root.addWidget(hint)
 
         self.merge_list_widget = DropListWidget({".pdf"})
         self.merge_list_widget.filesDropped.connect(self._merge_add_files)
+        self.merge_list_widget.set_remove_action(self._merge_remove_selected)
+        self.merge_list_widget.enable_reorder(lambda items: setattr(self, "merge_input_paths", items))
         self.merge_list_widget.set_empty_state("Seret PDF yang mau digabung", "atau klik di sini untuk memilih PDF",
                                                lambda: self._merge_pick_files(), "\U0001F4DA")
         self.merge_list_widget.setSelectionMode(QListWidget.ExtendedSelection)
@@ -2985,13 +3175,8 @@ class MainWindow(QMainWindow):
         rows = sorted(idx.row() for idx in self.merge_list_widget.selectedIndexes())
         if not rows:
             return
-        indices = rows if direction < 0 else list(reversed(rows))
-        for i in indices:
-            j = i + direction
-            if 0 <= j < len(self.merge_input_paths):
-                self.merge_input_paths[i], self.merge_input_paths[j] = self.merge_input_paths[j], self.merge_input_paths[i]
-        self.merge_list_widget.clear()
-        self.merge_list_widget.addItems(self.merge_input_paths)
+        self.merge_input_paths, sel = move_rows(self.merge_input_paths, rows, direction)
+        refill_list(self.merge_list_widget, self.merge_input_paths, sel)
 
     def _merge_remove_selected(self):
         for item in self.merge_list_widget.selectedItems():
@@ -3004,7 +3189,8 @@ class MainWindow(QMainWindow):
         if len(self.merge_input_paths) < 2:
             QMessageBox.warning(self, "Kurang file", "Tambahkan minimal 2 PDF untuk digabung.")
             return
-        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan PDF Gabungan", "", "PDF (*.pdf)")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Simpan PDF Gabungan", _suggest_name(self.merge_input_paths[0], "_gabungan"), "PDF (*.pdf)")
         if not out_path:
             return
         try:
@@ -3012,7 +3198,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal menggabung", str(e))
             return
-        self.statusBar().showMessage(f"Tergabung: {out_path}", 6000)
+        self._done_offer_open("PDF sudah digabung", f"Tersimpan sebagai:\n{out_path}", out_path)
 
     # -- Pisah PDF --
     def _build_split_subtab(self) -> QWidget:
@@ -3049,7 +3235,7 @@ class MainWindow(QMainWindow):
 
         out_row = QHBoxLayout()
         out_caption = QLabel("Folder Output:")
-        self.split_output_label = QLabel(os.path.join(os.path.expanduser("~"), "Documents", "FotoCompres_Output"))
+        self.split_output_label = QLabel(os.path.join(os.path.expanduser("~"), "Documents", "RingkasStudio_Output"))
         self.split_output_label.setProperty("role", "muted")
         out_pick_btn = QPushButton("Pilih...")
         out_pick_btn.clicked.connect(self._split_pick_output_dir)
@@ -3097,7 +3283,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal memisah", str(e))
             return
-        self.statusBar().showMessage(f"{len(files)} file dibuat di {out_dir}", 6000)
+        self._done_offer_open("PDF sudah dipisah", f"{len(files)} file dibuat di:\n{out_dir}", out_dir)
 
     # -- Konversi Gambar <-> PDF --
     def _build_convert_subtab(self) -> QWidget:
@@ -3121,7 +3307,11 @@ class MainWindow(QMainWindow):
         up_btn.clicked.connect(lambda: self._img2pdf_move(-1))
         down_btn = QPushButton("Turun")
         down_btn.clicked.connect(lambda: self._img2pdf_move(1))
-        for b in (add_btn, up_btn, down_btn):
+        del_btn = QPushButton("Hapus Terpilih")
+        del_btn.clicked.connect(self._img2pdf_remove_selected)
+        self.img2pdf_list_widget.set_remove_action(self._img2pdf_remove_selected)
+        self.img2pdf_list_widget.enable_reorder(lambda items: setattr(self, "img2pdf_paths", items))
+        for b in (add_btn, up_btn, down_btn, del_btn):
             btn_row.addWidget(b)
         img2pdf_layout.addLayout(btn_row)
         make_pdf_btn = QPushButton("Jadikan Satu PDF...")
@@ -3156,7 +3346,7 @@ class MainWindow(QMainWindow):
 
         out_row = QHBoxLayout()
         out_row.addWidget(QLabel("Folder Output:"))
-        self.pdf2img_output_label = QLabel(os.path.join(os.path.expanduser("~"), "Documents", "FotoCompres_Output"))
+        self.pdf2img_output_label = QLabel(os.path.join(os.path.expanduser("~"), "Documents", "RingkasStudio_Output"))
         self.pdf2img_output_label.setProperty("role", "muted")
         out_pick_btn = QPushButton("Pilih...")
         out_pick_btn.clicked.connect(self._pdf2img_pick_output_dir)
@@ -3164,7 +3354,7 @@ class MainWindow(QMainWindow):
         out_row.addWidget(out_pick_btn)
         pdf2img_layout.addLayout(out_row)
 
-        convert_btn = QPushButton("Convert ke Gambar")
+        convert_btn = QPushButton("Jadikan Gambar...")
         convert_btn.setProperty("role", "primary")
         convert_btn.clicked.connect(self._pdf2img_run)
         pdf2img_layout.addWidget(convert_btn)
@@ -3190,20 +3380,24 @@ class MainWindow(QMainWindow):
         if not getattr(self, "img2pdf_paths", None):
             return
         rows = sorted(idx.row() for idx in self.img2pdf_list_widget.selectedIndexes())
-        indices = rows if direction < 0 else list(reversed(rows))
-        for i in indices:
-            j = i + direction
-            if 0 <= j < len(self.img2pdf_paths):
-                self.img2pdf_paths[i], self.img2pdf_paths[j] = self.img2pdf_paths[j], self.img2pdf_paths[i]
-        self.img2pdf_list_widget.clear()
-        self.img2pdf_list_widget.addItems(self.img2pdf_paths)
+        if not rows:
+            return
+        self.img2pdf_paths, sel = move_rows(self.img2pdf_paths, rows, direction)
+        refill_list(self.img2pdf_list_widget, self.img2pdf_paths, sel)
+
+    def _img2pdf_remove_selected(self):
+        for item in self.img2pdf_list_widget.selectedItems():
+            if item.text() in getattr(self, "img2pdf_paths", []):
+                self.img2pdf_paths.remove(item.text())
+            self.img2pdf_list_widget.takeItem(self.img2pdf_list_widget.row(item))
 
     def _img2pdf_run(self):
         paths = getattr(self, "img2pdf_paths", [])
         if not paths:
             QMessageBox.warning(self, "Belum ada gambar", "Tambahkan minimal satu gambar.")
             return
-        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan PDF", "", "PDF (*.pdf)")
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Simpan PDF", _suggest_name(paths[0], "_jadi_pdf", ".pdf"), "PDF (*.pdf)")
         if not out_path:
             return
         try:
@@ -3211,7 +3405,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal membuat PDF", str(e))
             return
-        self.statusBar().showMessage(f"Tersimpan: {out_path}", 6000)
+        self._done_offer_open("PDF sudah jadi", f"Tersimpan sebagai:\n{out_path}", out_path)
 
     def _pdf2img_pick_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "Pilih PDF", "", "PDF (*.pdf)")
@@ -3238,7 +3432,8 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal convert", str(e))
             return
-        self.statusBar().showMessage(f"{len(files)} gambar dibuat di {self.pdf2img_output_label.text()}", 6000)
+        self._done_offer_open("Gambar sudah jadi", f"{len(files)} gambar dibuat di:\n{self.pdf2img_output_label.text()}",
+                              self.pdf2img_output_label.text())
 
     # -- Password --
     def _build_password_subtab(self) -> QWidget:
@@ -3261,6 +3456,16 @@ class MainWindow(QMainWindow):
         self.pwd_set_input.setEchoMode(QLineEdit.Password)
         self.pwd_set_input.setPlaceholderText("Password baru")
         set_layout.addWidget(self.pwd_set_input)
+        # Typing it twice: one typo here would lock the user out of their own file.
+        self.pwd_set_confirm = QLineEdit()
+        self.pwd_set_confirm.setEchoMode(QLineEdit.Password)
+        self.pwd_set_confirm.setPlaceholderText("Ulangi password baru")
+        set_layout.addWidget(self.pwd_set_confirm)
+        self.pwd_show_checkbox = QCheckBox("Tampilkan password")
+        self.pwd_show_checkbox.toggled.connect(
+            lambda on: [w.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password)
+                        for w in (self.pwd_set_input, self.pwd_set_confirm, self.pwd_remove_input)])
+        set_layout.addWidget(self.pwd_show_checkbox)
         lock_btn = QPushButton("Kunci PDF...")
         lock_btn.setProperty("role", "primary")
         lock_btn.clicked.connect(self._pwd_set_run)
@@ -3305,7 +3510,11 @@ class MainWindow(QMainWindow):
         if not pw:
             QMessageBox.warning(self, "Password kosong", "Isi password dulu.")
             return
-        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan PDF Terkunci", "", "PDF (*.pdf)")
+        if pw != self.pwd_set_confirm.text():
+            QMessageBox.warning(self, "Password tidak sama",
+                                "Password dan ulangannya berbeda. Ketik ulang supaya PDF tidak terkunci selamanya.")
+            return
+        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan PDF Terkunci", _suggest_name(path, "_terkunci"), "PDF (*.pdf)")
         if not out_path:
             return
         try:
@@ -3313,7 +3522,8 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal mengunci", str(e))
             return
-        self.statusBar().showMessage(f"Terkunci: {out_path}", 6000)
+        self._done_offer_open("PDF sudah dikunci", f"Tersimpan sebagai:\n{out_path}\n\nSimpan password-nya baik-baik: "
+                              "tanpa password, PDF ini tidak bisa dibuka.", out_path)
 
     def _pwd_remove_pick_source(self):
         path, _ = QFileDialog.getOpenFileName(self, "Pilih PDF", "", "PDF (*.pdf)")
@@ -3327,7 +3537,7 @@ class MainWindow(QMainWindow):
         if not path:
             QMessageBox.warning(self, "Belum ada file", "Pilih PDF dulu.")
             return
-        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan PDF Terbuka", "", "PDF (*.pdf)")
+        out_path, _ = QFileDialog.getSaveFileName(self, "Simpan PDF Terbuka", _suggest_name(path, "_tanpa_password"), "PDF (*.pdf)")
         if not out_path:
             return
         try:
@@ -3335,7 +3545,7 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001 - surfaced inline
             QMessageBox.critical(self, "Gagal membuka kunci", str(e))
             return
-        self.statusBar().showMessage(f"Terbuka: {out_path}", 6000)
+        self._done_offer_open("Kunci PDF sudah dibuka", f"Tersimpan tanpa password sebagai:\n{out_path}", out_path)
 
 
 def _parse_page_ranges(text: str, max_page: int) -> list[tuple[int, int]]:
@@ -3379,6 +3589,9 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyleSheet(STYLESHEET)
+    from ui_common import IndonesianQtTranslator
+    app._id_translator = IndonesianQtTranslator(app)  # keep a reference
+    app.installTranslator(app._id_translator)
     icon_path = resource_path("assets", "icon.ico")
     if os.path.isfile(icon_path):
         app.setWindowIcon(QIcon(icon_path))

@@ -61,6 +61,9 @@ class CompressOptions:
     target_kb: int = 500
     max_image_dimension: int = 0     # 0 = don't downsample images, else cap longest side (px)
     strip_metadata: bool = True
+    # If recompressing doesn't make the PDF smaller, hand back the original
+    # (with only its metadata removed when asked) instead of a bigger file.
+    keep_original_if_larger: bool = True
 
 
 @dataclass
@@ -72,6 +75,7 @@ class CompressResult:
     quality_used: int
     images_recompressed: int
     error: Optional[str] = None
+    kept_original: bool = False
 
     @property
     def saved_percent(self) -> float:
@@ -158,6 +162,24 @@ def compress_bytes(doc_bytes: bytes, opts: CompressOptions) -> tuple[bytes, int]
     return out, count
 
 
+def _strip_metadata_only(doc_bytes: bytes) -> Optional[bytes]:
+    """Original PDF with only its info/XMP metadata removed (no image or
+    stream changes), saved incrementally-free but without re-optimising."""
+    try:
+        doc = fitz.open(stream=doc_bytes, filetype="pdf")
+        try:
+            doc.set_metadata({})
+            try:
+                doc.del_xml_metadata()
+            except Exception:
+                pass
+            return doc.tobytes(garbage=1, deflate=False)
+        finally:
+            doc.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def estimate_size(doc_bytes: bytes, opts: CompressOptions) -> tuple[int, int]:
     data, count = compress_bytes(doc_bytes, opts)
     return len(data), count
@@ -226,6 +248,14 @@ def compress_one(
             data, img_count = compress_bytes(doc_bytes, opts)
             quality_used = opts.quality
 
+        kept = False
+        if opts.keep_original_if_larger and len(data) >= original_bytes:
+            # Already as small as it gets: hand back the original (only its
+            # metadata cleared, if asked) rather than a bigger "compressed" copy.
+            candidate = doc_bytes if not opts.strip_metadata else _strip_metadata_only(doc_bytes)
+            if candidate is not None and len(candidate) < len(data):
+                data, kept = candidate, True
+
         with open(output_path, "wb") as f:
             f.write(data)
 
@@ -236,6 +266,7 @@ def compress_one(
             output_bytes=len(data),
             quality_used=quality_used,
             images_recompressed=img_count,
+            kept_original=kept,
         )
     except Exception as e:  # noqa: BLE001 - surfaced to the user per-file in the UI
         return CompressResult(
@@ -254,11 +285,14 @@ def compress_batch(
     output_dir: str,
     opts: CompressOptions,
     progress_cb: Optional[Callable[[int, int, CompressResult], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> list[CompressResult]:
     results = []
     total = len(input_paths)
     taken: set = set()
     for i, path in enumerate(input_paths, start=1):
+        if should_stop and should_stop():
+            break
         result = compress_one(path, output_dir, opts, taken=taken)
         results.append(result)
         if progress_cb:

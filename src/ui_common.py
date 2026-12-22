@@ -136,6 +136,7 @@ class DropListWidget(QListWidget):
 
     filesDropped = Signal(list)
     emptyClicked = Signal()
+    deletePressed = Signal()
 
     def __init__(self, supported_exts: set[str], parent=None):
         super().__init__(parent)
@@ -147,6 +148,32 @@ class DropListWidget(QListWidget):
         self._empty_icon = "\U0001F4C2"
         self._drag_active = False
         self.setMinimumHeight(150)
+
+    def enable_reorder(self, on_reordered: Callable[[list], None]) -> None:
+        """Lets the user drag rows inside the list to change their order;
+        `on_reordered` gets the new list of row texts so the page can keep
+        its own path list in the same order."""
+        from PySide6.QtWidgets import QAbstractItemView
+
+        self._on_reordered = on_reordered
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setDragEnabled(True)
+
+    def _is_internal(self, event) -> bool:
+        return getattr(self, "_on_reordered", None) is not None and event.source() is self
+
+    def set_remove_action(self, fn: Callable) -> None:
+        """Delete / Backspace removes the selected rows via the page's own
+        remove function (keeps the page's file list in sync)."""
+        self.deletePressed.connect(fn)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.selectedItems():
+            self.deletePressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def set_empty_state(self, title: str = "", subtitle: str = "", on_click: Callable | None = None,
                         icon: str = "") -> None:
@@ -166,11 +193,17 @@ class DropListWidget(QListWidget):
             self.viewport().update()
 
     def dragEnterEvent(self, event: QDragEnterEvent):
+        if self._is_internal(event):
+            super().dragEnterEvent(event)
+            return
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
             self._set_drag(True)
 
     def dragMoveEvent(self, event: QDragEnterEvent):
+        if self._is_internal(event):
+            super().dragMoveEvent(event)
+            return
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
@@ -180,7 +213,12 @@ class DropListWidget(QListWidget):
 
     def dropEvent(self, event: QDropEvent):
         self._set_drag(False)
-        paths = []
+        if self._is_internal(event):
+            event.setDropAction(Qt.MoveAction)
+            super().dropEvent(event)
+            self._on_reordered([self.item(i).text() for i in range(self.count())])
+            return
+        paths, skipped = [], 0
         for url in event.mimeData().urls():
             p = url.toLocalFile()
             if os.path.isdir(p):
@@ -190,8 +228,19 @@ class DropListWidget(QListWidget):
                             paths.append(os.path.join(root, name))
             elif p and os.path.splitext(p)[1].lower() in self.supported_exts:
                 paths.append(p)
+            elif p:
+                skipped += 1
         if paths:
             self.filesDropped.emit(paths)
+        if skipped:
+            # Tell the user why a dropped file didn't appear, instead of
+            # silently ignoring it.
+            win = self.window()
+            bar = win.statusBar() if hasattr(win, "statusBar") else None
+            exts = ", ".join(sorted(e.lstrip(".").upper() for e in self.supported_exts)[:8])
+            msg = f"{skipped} file dilewati karena formatnya tidak didukung di sini. Format yang bisa: {exts}."
+            if bar is not None:
+                bar.showMessage(msg, 8000)
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
@@ -242,6 +291,33 @@ class DropListWidget(QListWidget):
         p.end()
 
 
+def move_rows(items: list, rows: list[int], d: int) -> tuple[list, list[int]]:
+    """Moves the selected rows one step up (d=-1) or down (d=+1) as a block.
+    Returns the new list and the rows to select again, so pressing Naik/Turun
+    repeatedly keeps moving the same items (a selected row that can't move
+    stays put and the rest stop behind it instead of jumping over it)."""
+    items = list(items)
+    new_sel: set[int] = set()
+    for i in (sorted(rows) if d < 0 else sorted(rows, reverse=True)):
+        j = i + d
+        if 0 <= j < len(items) and j not in new_sel:
+            items[i], items[j] = items[j], items[i]
+            new_sel.add(j)
+        else:
+            new_sel.add(i)
+    return items, sorted(new_sel)
+
+
+def refill_list(widget: QListWidget, items: list, selected: list[int]) -> None:
+    widget.clear()
+    widget.addItems(items)
+    for r in selected:
+        if 0 <= r < widget.count():
+            widget.item(r).setSelected(True)
+    if selected:
+        widget.scrollToItem(widget.item(selected[0]))
+
+
 def video_preview_stack(video_widget: QWidget, player, title: str, subtitle: str) -> QWidget:
     """Wraps a QVideoWidget so that, while the player has no source, a
     friendly placeholder shows instead of a blank black box. Switches on the
@@ -271,6 +347,38 @@ def video_preview_stack(video_widget: QWidget, player, title: str, subtitle: str
     player.sourceChanged.connect(on_source)
     on_source(player.source())
     return stack
+
+
+from PySide6.QtCore import QTranslator  # noqa: E402
+
+
+class IndonesianQtTranslator(QTranslator):
+    """Qt ships no Indonesian translation, so its built-in buttons and menus
+    (message boxes, input dialogs, the right-click menu of text fields) would
+    show "Yes / No / Cancel / Copy / Paste" in English inside an otherwise
+    Indonesian app. This tiny in-memory translator fixes those few strings;
+    no files, no extra RAM worth mentioning."""
+
+    WORDS = {
+        "&Yes": "&Ya", "Yes": "Ya", "&No": "&Tidak", "No": "Tidak",
+        "Yes to &All": "Ya untuk &Semua", "N&o to All": "&Tidak untuk Semua",
+        "Cancel": "Batal", "&Cancel": "&Batal", "Close": "Tutup", "&Close": "&Tutup",
+        "Save": "Simpan", "&Save": "&Simpan", "Save All": "Simpan Semua", "Open": "Buka", "&Open": "&Buka",
+        "Discard": "Buang", "Don't Save": "Jangan Simpan", "Apply": "Terapkan", "Reset": "Atur Ulang",
+        "Restore Defaults": "Kembalikan Bawaan", "Help": "Bantuan", "Retry": "Coba Lagi",
+        "Ignore": "Abaikan", "Abort": "Batalkan",
+        "&Undo": "&Urungkan", "&Redo": "&Ulangi", "Cu&t": "Po&tong", "&Copy": "&Salin",
+        "&Paste": "&Tempel", "Delete": "Hapus", "Select All": "Pilih Semua",
+        "Copy &Link Location": "Salin &Alamat Tautan",
+        "Show Details...": "Lihat Detail...", "Hide Details...": "Sembunyikan Detail...",
+    }
+
+    def translate(self, context, source_text, disambiguation=None, n=-1):  # noqa: N802
+        # None (a null string) = "not mine", so Qt falls back to the original text.
+        return self.WORDS.get(source_text)
+
+    def isEmpty(self):  # noqa: N802
+        return False
 
 
 class TaskThread(QThread):

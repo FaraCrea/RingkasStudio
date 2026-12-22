@@ -33,7 +33,8 @@ from PySide6.QtWidgets import (
 
 import video_tools as vt
 from dialogs import FormDialog
-from ui_common import DropListWidget, TaskThread, WrapLabel, flow_row, human_size, open_in_explorer, video_preview_stack
+from ui_common import (DropListWidget, TaskThread, WrapLabel, flow_row, human_size, move_rows, open_in_explorer,
+                       refill_list, video_preview_stack)
 from video_compressor import SUPPORTED_INPUT_EXTS, FfmpegNotFoundError, probe_video
 
 VIDEO_FILTER = "Video (*.mp4 *.mov *.avi *.mkv *.webm *.m4v)"
@@ -191,6 +192,8 @@ class VideoToolsPage(QWidget):
         w, g = self._grid()
         self.c_list = DropListWidget(SUPPORTED_INPUT_EXTS)
         self.c_list.filesDropped.connect(self._concat_add)
+        self.c_list.set_remove_action(self._concat_remove)
+        self.c_list.enable_reorder(lambda _items: None)  # order is read from the list itself
         self.c_list.set_empty_state("Seret klip video ke sini", "atau klik untuk memilih klip",
                                     lambda: self._concat_pick(), "\U0001F39E")
         self.c_list.setSelectionMode(QListWidget.ExtendedSelection)
@@ -366,14 +369,8 @@ class VideoToolsPage(QWidget):
         if not rows:
             return
         items = [self.c_list.item(i).text() for i in range(self.c_list.count())]
-        for i in (rows if d < 0 else reversed(rows)):
-            j = i + d
-            if 0 <= j < len(items) and j not in rows:
-                items[i], items[j] = items[j], items[i]
-        self.c_list.clear()
-        self.c_list.addItems(items)
-        for i in [r + d for r in rows if 0 <= r + d < len(items)]:
-            self.c_list.item(i).setSelected(True)
+        items, sel = move_rows(items, rows, d)
+        refill_list(self.c_list, items, sel)
 
     def _concat_remove(self):
         for it in self.c_list.selectedItems():

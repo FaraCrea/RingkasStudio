@@ -27,6 +27,14 @@ komputer: `pip install -r requirements.txt`.
 - Halaman Kompres punya bar aksi tetap di bawah: ringkasan file, progres,
   tombol Buka Folder Hasil, dan tombol kompres yang selalu terlihat.
 - Ukuran dan posisi jendela diingat saat aplikasi dibuka lagi.
+- Folder hasil yang terakhir dipilih diingat; semua alat memakai folder `RingkasStudio_Output`.
+- Tombol kompres berubah jadi "Batalkan" saat proses berjalan.
+- Kalau hasil kompres malah lebih besar (dan tidak ada resize/watermark), file asli
+  yang disimpan, dengan metadata tetap dihapus bila opsinya aktif.
+- Semua tombol punya penjelasan saat kursor diarahkan; tombol bawaan Qt
+  (Ya/Tidak/Batal, menu salin-tempel) berbahasa Indonesia.
+- Tombol Delete menghapus file terpilih dari daftar; baris di Gabung PDF dan
+  Gambar ke PDF bisa digeser dengan mouse.
 
 ## Fitur (Kompres Foto)
 

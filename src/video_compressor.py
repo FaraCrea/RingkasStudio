@@ -186,6 +186,10 @@ class VideoCompressOptions:
     watermark_scale: int = 20        # image watermark width, % of video width
     watermark_font_size: int = 36    # text watermark, px
     watermark_margin: int = 24       # px from the chosen edge(s)
+    # Same idea as photos: if nothing visible changes (same container, no
+    # resize/FPS/speed/mute/watermark) and the result is bigger, keep a copy
+    # of the original instead of a bigger "compressed" video.
+    keep_original_if_larger: bool = True
 
 
 @dataclass
@@ -196,6 +200,7 @@ class VideoCompressResult:
     output_bytes: int
     crf_or_bitrate: str
     error: Optional[str] = None
+    kept_original: bool = False
 
     @property
     def saved_percent(self) -> float:
@@ -470,6 +475,10 @@ def estimate_quality_size(input_path: str, opts: VideoCompressOptions, info: Vid
             pass
 
 
+class CompressCancelled(Exception):
+    """Raised from a progress callback to stop the running FFmpeg job."""
+
+
 def _run_with_progress(
     cmd: list[str], duration_sec: float, progress_cb: Optional[Callable[[float], None]],
     progress_range: tuple[float, float] = (0.0, 100.0),
@@ -486,6 +495,11 @@ def _run_with_progress(
                 done_sec = int(m.group(1)) / 1_000_000
                 pct = lo + min(1.0, done_sec / duration_sec) * (hi - lo)
                 progress_cb(pct)
+    except BaseException:
+        # Cancelled (or anything else went wrong mid-encode): stop FFmpeg now
+        # instead of waiting for it to finish the whole file.
+        proc.kill()
+        raise
     finally:
         proc.wait()
     if proc.returncode != 0:
@@ -572,6 +586,7 @@ def compress_one(
     overwrite_suffix: str = "_compressed",
     taken: Optional[set] = None,
 ) -> VideoCompressResult:
+    output_path = ""
     try:
         original_bytes = os.path.getsize(input_path)
         info = probe_video(input_path)
@@ -588,12 +603,50 @@ def compress_one(
             used = _encode_quality_mode(input_path, output_path, opts, info, profile, progress_cb)
 
         output_bytes = os.path.getsize(output_path) if os.path.exists(output_path) else 0
+        kept = False
+        untouched = (opts.resize_mode == "none" and not opts.fps_limit and abs(opts.speed - 1.0) < 1e-6
+                     and not opts.mute and not opts.watermark_enabled)
+        if (opts.keep_original_if_larger and untouched and output_bytes >= original_bytes
+                and os.path.splitext(input_path)[1].lower() == profile["ext"]):
+            if opts.strip_metadata:
+                # Stream copy: same picture and sound bit-for-bit, only the
+                # metadata (e.g. phone GPS location) dropped.
+                root, ext = os.path.splitext(output_path)
+                tmp_path = f"{root}.ringkas-tmp{ext}"
+                cmd = [find_ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-i", input_path,
+                       "-map", "0", "-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1", tmp_path]
+                ok = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    startupinfo=_STARTUPINFO).returncode == 0 and os.path.exists(tmp_path)
+                if ok and os.path.getsize(tmp_path) < output_bytes:
+                    os.replace(tmp_path, output_path)
+                else:
+                    ok = False
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+            else:
+                import shutil
+                shutil.copyfile(input_path, output_path)
+                ok = True
+            if ok and os.path.exists(output_path):
+                output_bytes, kept = os.path.getsize(output_path), True
         return VideoCompressResult(
             input_path=input_path,
             output_path=output_path,
             original_bytes=original_bytes,
             output_bytes=output_bytes,
             crf_or_bitrate=used,
+            kept_original=kept,
+        )
+    except CompressCancelled:
+        try:
+            if output_path and os.path.exists(output_path):
+                os.remove(output_path)  # half-written file is useless
+        except (OSError, NameError):
+            pass
+        return VideoCompressResult(
+            input_path=input_path, output_path="",
+            original_bytes=os.path.getsize(input_path) if os.path.exists(input_path) else 0,
+            output_bytes=0, crf_or_bitrate="-", error="Dibatalkan",
         )
     except Exception as e:  # noqa: BLE001 - surfaced to the user per-file in the UI
         return VideoCompressResult(
@@ -611,12 +664,18 @@ def compress_batch(
     output_dir: str,
     opts: VideoCompressOptions,
     file_progress_cb: Optional[Callable[[int, int, float, Optional[VideoCompressResult]], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> list[VideoCompressResult]:
     results = []
     total = len(input_paths)
     taken: set = set()
     for i, path in enumerate(input_paths, start=1):
+        if should_stop and should_stop():
+            break
+
         def per_file_pct(pct: float, _i=i):
+            if should_stop and should_stop():
+                raise CompressCancelled()
             if file_progress_cb:
                 file_progress_cb(_i, total, pct, None)
 

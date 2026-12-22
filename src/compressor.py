@@ -76,6 +76,10 @@ class CompressOptions:
     watermark_scale: int = 20             # image watermark width, % of base image width
     watermark_font_size: int = 36         # text watermark, px
     watermark_margin: int = 24            # px from the chosen edge(s)
+    # When the re-encode comes out BIGGER than the source and nothing visible
+    # was asked for (same format, no resize, no watermark), save a copy of the
+    # original instead: a "compressed" folder should never hold bigger files.
+    keep_original_if_larger: bool = True
 
 
 @dataclass
@@ -86,6 +90,7 @@ class CompressResult:
     output_bytes: int
     quality_used: int
     error: Optional[str] = None
+    kept_original: bool = False
 
     @property
     def saved_percent(self) -> float:
@@ -291,6 +296,57 @@ def search_quality_for_target(
     return best_data, best_q
 
 
+def _jpeg_without_metadata(data: bytes) -> Optional[bytes]:
+    """Lossless metadata strip for a JPEG: drops the EXIF/XMP (APP1), IPTC
+    (APP13) and comment segments byte-for-byte, keeping JFIF, the colour
+    profile and the image data untouched. Returns None if the file isn't a
+    plain JPEG we can walk safely."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    out = bytearray(b"\xff\xd8")
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            return None
+        marker = data[i + 1]
+        if marker == 0xDA:  # start of scan: the rest is image data
+            out += data[i:]
+            return bytes(out)
+        seg_len = int.from_bytes(data[i + 2:i + 4], "big")
+        seg_end = i + 2 + seg_len
+        if seg_len < 2 or seg_end > len(data):
+            return None
+        if marker not in (0xE1, 0xED, 0xFE):
+            out += data[i:seg_end]
+        i = seg_end
+    return None
+
+
+def _original_bytes_if_allowed(input_path: str, strip_metadata: bool) -> Optional[bytes]:
+    """The source file's bytes, made safe to hand back as the "compressed"
+    result: with metadata removed losslessly when the user asked for that.
+    None when that can't be done without re-encoding (then the re-encoded
+    result is kept even if bigger, and the table says so)."""
+    with open(input_path, "rb") as f:
+        data = f.read()
+    if not strip_metadata:
+        return data
+    try:
+        with Image.open(input_path) as src:
+            orientation = src.getexif().get(0x0112, 1)
+            fmt = src.format
+            info_keys = set(src.info)
+    except Exception:  # noqa: BLE001
+        return None
+    if fmt == "JPEG":
+        if orientation not in (0, 1):
+            return None  # stripping EXIF would lose the rotation flag
+        return _jpeg_without_metadata(data)
+    if info_keys & {"exif", "xmp", "XML:com.adobe.xmp", "comment", "Description", "Comment"}:
+        return None
+    return data
+
+
 def compress_one(
     input_path: str,
     output_dir: str,
@@ -317,6 +373,15 @@ def compress_one(
             data = encode_bytes(img, fmt, opts.quality, opts.strip_metadata)
             quality_used = opts.quality
 
+        kept = False
+        same_format = ext == ".jpg" and os.path.splitext(input_path)[1].lower() in (".jpg", ".jpeg") \
+            or os.path.splitext(input_path)[1].lower() == ext
+        if (opts.keep_original_if_larger and len(data) >= original_bytes and same_format
+                and opts.resize_mode == "none" and not opts.watermark_enabled):
+            original = _original_bytes_if_allowed(input_path, opts.strip_metadata)
+            if original is not None and len(original) <= len(data):
+                data, kept = original, True
+
         os.makedirs(output_dir, exist_ok=True)
         with open(output_path, "wb") as f:
             f.write(data)
@@ -327,6 +392,7 @@ def compress_one(
             original_bytes=original_bytes,
             output_bytes=len(data),
             quality_used=quality_used,
+            kept_original=kept,
         )
     except Exception as e:  # noqa: BLE001 - surfaced to the user per-file in the UI
         return CompressResult(
@@ -344,11 +410,14 @@ def compress_batch(
     output_dir: str,
     opts: CompressOptions,
     progress_cb: Optional[Callable[[int, int, CompressResult], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> list[CompressResult]:
     results = []
     total = len(input_paths)
     taken: set = set()
     for i, path in enumerate(input_paths, start=1):
+        if should_stop and should_stop():
+            break
         result = compress_one(path, output_dir, opts, taken=taken)
         results.append(result)
         if progress_cb:

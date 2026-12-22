@@ -339,7 +339,7 @@ class PhotoEditorPage(QWidget):
         self.txt_color = QComboBox(); self.txt_color.addItems(["Putih", "Hitam", "Kuning", "Merah", "Biru"])
         colors = {"Putih": "#ffffff", "Hitam": "#000000", "Kuning": "#ffe14d", "Merah": "#ff4d4d", "Biru": "#4da3ff"}
         self._text_colors = colors
-        for r, (lbl, w) in enumerate((("Ukuran", self.txt_size), ("Opacity", self.txt_op), ("Posisi", self.txt_pos), ("Warna", self.txt_color))):
+        for r, (lbl, w) in enumerate((("Ukuran", self.txt_size), ("Kepekatan", self.txt_op), ("Posisi", self.txt_pos), ("Warna", self.txt_color))):
             g.addWidget(QLabel(lbl), r, 0)
             g.addWidget(w, r, 1)
         bl.addLayout(g)
@@ -352,7 +352,7 @@ class PhotoEditorPage(QWidget):
         self.stk_size = QSpinBox(); self.stk_size.setRange(2, 100); self.stk_size.setValue(25); self.stk_size.setSuffix(" %")
         self.stk_op = QSpinBox(); self.stk_op.setRange(5, 100); self.stk_op.setValue(100); self.stk_op.setSuffix(" %")
         self.stk_pos = QComboBox(); self.stk_pos.addItems(list(wm.POSITIONS)); self.stk_pos.setCurrentText(wm.DEFAULT_POSITION)
-        for r, (lbl, w) in enumerate((("Lebar", self.stk_size), ("Opacity", self.stk_op), ("Posisi", self.stk_pos))):
+        for r, (lbl, w) in enumerate((("Lebar", self.stk_size), ("Kepekatan", self.stk_op), ("Posisi", self.stk_pos))):
             g2.addWidget(QLabel(lbl), r, 0)
             g2.addWidget(w, r, 1)
         b2.addLayout(g2)

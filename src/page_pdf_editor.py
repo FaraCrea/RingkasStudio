@@ -63,7 +63,7 @@ TOOLS = [
     ("rect", "▭  Kotak", "Drag untuk menggambar kotak.", "Merah"),
     ("ink", "✏  Pena", "Tahan dan gambar bebas di halaman.", "Merah"),
     ("image", "✍  Gambar/TTD", "Drag area untuk menempel gambar atau tanda tangan.", "Hitam"),
-    ("redact", "⬛  Redaksi", "Drag area yang mau disensor, lalu klik 'Terapkan Redaksi' (permanen).", "Hitam"),
+    ("redact", "⬛  Sensor Area", "Drag area yang mau disensor, lalu klik 'Terapkan Sensor' (permanen, teks di bawahnya ikut terhapus).", "Hitam"),
 ]
 
 
@@ -278,7 +278,7 @@ class PdfEditorPage(QWidget):
         tools = flow_row(root, 6, 6)
         self.tool_buttons: dict[str, QPushButton] = {}
         for key, label, _hint, _color in TOOLS:
-            b = self._btn(label, label.split("  ", 1)[1], lambda _=False, k=key: self._set_tool(k), checkable=True)
+            b = self._btn(label, _hint, lambda _=False, k=key: self._set_tool(k), checkable=True)
             self.tool_buttons[key] = b
             tools.addWidget(b)
         # "Warna:" and its picker travel together when the toolbar wraps.
@@ -291,7 +291,7 @@ class PdfEditorPage(QWidget):
         self.color_combo.addItems(list(COLORS))
         color_lay.addWidget(self.color_combo)
         tools.addWidget(color_box)
-        self.btn_apply_redact = self._btn("Terapkan Redaksi", "Hapus permanen area yang ditandai", self.apply_redactions)
+        self.btn_apply_redact = self._btn("Terapkan Sensor", "Hapus permanen isi area yang ditandai (tidak bisa dikembalikan setelah disimpan)", self.apply_redactions)
         self.btn_apply_redact.setProperty("danger", True)
         tools.addWidget(self.btn_apply_redact)
         self.btn_stamp = self._btn("Tanda Tangan ▾", "Siapkan gambar tanda tangan", lambda: None)
@@ -796,7 +796,7 @@ class PdfEditorPage(QWidget):
                 return
             self._push_undo()
             pe.mark_redaction(page, self._derot(page, rect))
-            self._say("Area ditandai. Klik 'Terapkan Redaksi' untuk menghapus permanen.")
+            self._say("Area ditandai. Klik 'Terapkan Sensor' untuk menghapus permanen.")
         self._invalidate(pno)
         self._update_enabled()
 
@@ -914,7 +914,7 @@ class PdfEditorPage(QWidget):
         dlg = FormDialog("Watermark teks", [
             {"key": "text", "label": "Teks", "kind": "text", "default": "RAHASIA"},
             {"key": "size", "label": "Ukuran font", "kind": "int", "default": 64, "min": 8, "max": 300},
-            {"key": "opacity", "label": "Opacity (%)", "kind": "int", "default": 20, "min": 1, "max": 100},
+            {"key": "opacity", "label": "Kepekatan (%)", "kind": "int", "default": 20, "min": 1, "max": 100},
             {"key": "angle", "label": "Sudut miring", "kind": "int", "default": 45, "min": 0, "max": 90},
             {"key": "color", "label": "Warna", "kind": "color", "default": "#888888"},
         ], self)
@@ -931,7 +931,7 @@ class PdfEditorPage(QWidget):
             {"key": "img", "label": "Gambar (PNG)", "kind": "file", "filter": "Gambar (*.png *.jpg *.jpeg *.webp)"},
             {"key": "pos", "label": "Posisi", "kind": "combo", "choices": list(wm.POSITIONS), "default": wm.DEFAULT_POSITION},
             {"key": "scale", "label": "Lebar (% halaman)", "kind": "int", "default": 30, "min": 5, "max": 100},
-            {"key": "opacity", "label": "Opacity (%)", "kind": "int", "default": 50, "min": 5, "max": 100},
+            {"key": "opacity", "label": "Kepekatan (%)", "kind": "int", "default": 50, "min": 5, "max": 100},
         ], self)
         if dlg.exec() != QDialog.Accepted:
             return
